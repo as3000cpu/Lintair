@@ -3,76 +3,90 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0b0d12">
-<title>DropLink — Private file sharing</title>
+<meta name="theme-color" content="#101014">
+<title>Lintair — Share directly</title>
 <style>
-:root{color-scheme:dark;--bg:#0b0d12;--panel:#131720;--panel2:#191f2b;--line:#293244;--muted:#8d98aa;--text:#f3f6fb;--accent:#7c8cff;--accent2:#9c76ff;--green:#48d6a0;--red:#ff7272}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(900px 500px at 50% -180px,#242b4a 0%,transparent 70%),var(--bg);color:var(--text);font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;min-height:100vh}
-button,input{font:inherit}button{cursor:pointer;border:0}.shell{max-width:1000px;margin:auto;padding:24px 20px 60px}.top{display:flex;align-items:center;justify-content:space-between;margin-bottom:58px}.brand{display:flex;gap:11px;align-items:center;font-weight:750;font-size:19px;letter-spacing:-.5px}.logo{width:34px;height:34px;border-radius:11px;background:linear-gradient(135deg,#8192ff,#a56bff);display:grid;place-items:center;box-shadow:0 7px 25px #7c8cff44}.logo svg{width:19px}.privacy{font-size:12px;color:#b7c2d3;border:1px solid var(--line);border-radius:99px;padding:7px 11px}.hero{text-align:center;margin:0 auto 32px;max-width:650px}.eyebrow{color:#a7b1ff;font-size:11px;letter-spacing:2px;text-transform:uppercase;font-weight:700}.hero h1{font-size:clamp(34px,7vw,58px);line-height:1.05;letter-spacing:-2.5px;margin:13px 0}.hero p{color:var(--muted);font-size:16px;margin:0}.layout{display:grid;grid-template-columns:1.1fr .9fr;gap:18px;align-items:stretch}.card{background:linear-gradient(160deg,#171d29,#11151d);border:1px solid var(--line);border-radius:22px;padding:24px;box-shadow:0 20px 60px #0002}.card h2{font-size:17px;margin:0 0 5px}.sub{color:var(--muted);font-size:13px;margin:0 0 20px}.drop{border:1.5px dashed #47536b;border-radius:17px;padding:31px 18px;text-align:center;background:#ffffff04;transition:.2s}.drop.drag{border-color:var(--accent);background:#8192ff12}.drop-icon{width:48px;height:48px;border-radius:15px;background:#8192ff18;color:#aab5ff;display:grid;place-items:center;margin:0 auto 12px}.drop strong{display:block;font-size:15px}.drop p{font-size:12px;color:var(--muted);margin:5px 0 14px}.primary,.secondary{border-radius:11px;padding:11px 16px;font-weight:650;font-size:13px}.primary{color:white;background:linear-gradient(100deg,#7187ff,#9b70ef);box-shadow:0 8px 22px #7c8cff30}.primary:disabled{opacity:.4;cursor:not-allowed}.secondary{color:#dce2f0;background:#242c3a;border:1px solid #354054}.file-list{display:grid;gap:8px;margin-top:14px}.file{display:flex;align-items:center;gap:10px;background:#ffffff06;border:1px solid #ffffff0b;border-radius:11px;padding:10px}.file-icon{width:34px;height:34px;border-radius:9px;background:#242c3a;display:grid;place-items:center;color:#b7c2ff;flex:none}.file-info{min-width:0;flex:1}.file-name{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.file-size{font-size:11px;color:var(--muted)}.remove{color:#9ba6b8;background:none;font-size:18px;padding:3px 7px}.room{display:flex;gap:8px;margin-top:15px}.room input{min-width:0;flex:1;background:#0c1017;border:1px solid var(--line);color:var(--text);border-radius:10px;padding:11px 12px;font-size:13px}.room button{white-space:nowrap}.divider{height:1px;background:var(--line);margin:21px 0}.mode{display:flex;gap:7px;background:#0d1118;border:1px solid var(--line);padding:5px;border-radius:12px;margin:17px 0}.mode button{flex:1;background:transparent;color:var(--muted);padding:9px;border-radius:8px;font-size:13px;font-weight:650}.mode button.active{background:#2a3144;color:white}.status{display:flex;gap:9px;align-items:center;color:var(--muted);font-size:12px;margin-top:15px}.dot{width:8px;height:8px;background:#697589;border-radius:50%}.dot.good{background:var(--green);box-shadow:0 0 12px #48d6a088}.dot.wait{background:#f4bd63}.transfer{margin-top:16px;padding:15px;border:1px solid var(--line);background:#0d1118;border-radius:13px;display:none}.transfer-top{display:flex;justify-content:space-between;font-size:12px;margin-bottom:9px}.bar{height:7px;background:#252d3b;border-radius:20px;overflow:hidden}.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#7187ff,#48d6a0);border-radius:20px;transition:width .15s}.hint{color:var(--muted);font-size:12px;line-height:1.6}.steps{display:grid;gap:16px;margin-top:23px}.step{display:flex;gap:12px;align-items:flex-start}.step-no{width:27px;height:27px;display:grid;place-items:center;border:1px solid #39445a;border-radius:9px;color:#aab5ff;font-size:12px;font-weight:700;flex:none}.step b{font-size:13px;display:block}.step span{font-size:12px;color:var(--muted)}.hidden{display:none!important}.footer{text-align:center;color:#697589;font-size:11px;margin-top:30px}.notice{font-size:12px;color:#d2c5a0;background:#d8a94a12;border:1px solid #d8a94a35;padding:10px 12px;border-radius:10px;margin-top:13px}.qr{display:none;margin-top:12px;padding:10px;background:#fff;border-radius:10px;width:max-content}.qr canvas,.qr img{display:block}.small{font-size:11px;color:var(--muted)}@media(max-width:720px){.shell{padding:17px 14px 40px}.top{margin-bottom:42px}.layout{grid-template-columns:1fr}.card{padding:19px;border-radius:18px}.hero{margin-bottom:25px}.hero p{font-size:14px}.privacy{font-size:10px}.steps{grid-template-columns:1fr 1fr;gap:13px}.room{flex-wrap:wrap}.room input{flex-basis:100%}}
+:root{color-scheme:dark;--bg:#101014;--panel:#181820;--panel2:#20202b;--line:#30303d;--text:#f7f6fb;--muted:#9693a4;--purple:#7800ed;--purple2:#a14cff;--lime:#b4e900;--good:#b4e900;--bad:#ff777d}
+*{box-sizing:border-box}html{min-height:100%;background:var(--bg)}body{margin:0;min-height:100vh;background:radial-gradient(850px 430px at 50% -220px,#35204c 0%,transparent 72%),var(--bg);color:var(--text);font:15px/1.5 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+button,input{font:inherit}button{cursor:pointer;border:0}.shell{width:min(100% - 32px,920px);margin:auto;padding:22px 0 34px}.top{height:48px;display:flex;align-items:center;justify-content:space-between;margin-bottom:clamp(48px,10vh,92px)}.brand{display:flex;align-items:center;gap:10px;font-size:19px;font-weight:780;letter-spacing:-.7px}.brand img{width:37px;height:37px;object-fit:cover;border-radius:11px}.secure{font-size:11px;color:#c8c5d1;border:1px solid var(--line);padding:7px 11px;border-radius:99px}.view{display:none}.view.active{display:block}.home{text-align:center;max-width:690px;margin:0 auto}.home h1{font-size:clamp(36px,7vw,64px);line-height:1.02;letter-spacing:-3px;margin:0 0 13px}.home h1 span{background:linear-gradient(95deg,#c1ef29,#9d51ff 75%);-webkit-background-clip:text;background-clip:text;color:transparent}.home .intro{margin:0 auto 42px;color:var(--muted);font-size:15px}.choices{display:grid;grid-template-columns:1fr 1fr;gap:14px;text-align:left}.choice{min-height:190px;padding:25px;border:1px solid var(--line);border-radius:22px;background:linear-gradient(145deg,#1d1b26,#17171e);color:var(--text);text-align:left;transition:transform .18s,border-color .18s,background .18s}.choice:hover{transform:translateY(-3px);border-color:#7040a4}.choice.receive:hover{border-color:#789b19}.choice .ico{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;margin-bottom:30px;background:#7800ed24;color:#c08bff}.choice.receive .ico{background:#b4e9001c;color:var(--lime)}.choice b{display:block;font-size:21px;letter-spacing:-.5px}.choice small{display:block;color:var(--muted);font-size:12px;margin-top:3px}.home-foot{margin-top:35px;color:#777484;font-size:11px;letter-spacing:.2px}
+.workspace{max-width:660px;margin:0 auto}.back{display:inline-flex;align-items:center;gap:8px;background:none;color:#aaa6b5;padding:8px 0;margin-bottom:20px;font-size:13px}.back:hover{color:white}.work-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:24px}.work-head h1{font-size:30px;letter-spacing:-1.3px;margin:0}.work-head p{margin:3px 0 0;color:var(--muted);font-size:12px}.panel{padding:clamp(17px,4vw,26px);border:1px solid var(--line);border-radius:22px;background:linear-gradient(155deg,#1c1b25,#17171e);box-shadow:0 22px 70px #0003}.drop{border:1.5px dashed #555064;border-radius:17px;padding:35px 18px;text-align:center;background:#ffffff03;transition:.2s}.drop.drag{border-color:var(--lime);background:#b4e9000c}.drop-icon{width:54px;height:54px;border-radius:17px;background:#7800ed25;color:#c28cff;display:grid;place-items:center;margin:0 auto 13px}.drop strong{display:block;font-size:15px}.drop p{font-size:12px;color:var(--muted);margin:4px 0 17px}.primary,.secondary{border-radius:12px;padding:12px 17px;font-weight:700;font-size:13px;transition:.18s}.primary{color:white;background:linear-gradient(105deg,#7900ed,#9c42f4);box-shadow:0 9px 24px #7800ed38}.primary:hover{filter:brightness(1.12)}.primary:disabled{opacity:.38;cursor:not-allowed}.secondary{color:#e9e5f0;background:#292733;border:1px solid #3c3948}.secondary:hover{background:#34313f}.wide{width:100%;margin-top:16px}.file-list{display:grid;gap:8px;margin-top:13px}.file{display:flex;align-items:center;gap:10px;background:#ffffff05;border:1px solid #ffffff12;border-radius:12px;padding:10px}.file-icon{width:34px;height:34px;border-radius:9px;background:#7800ed25;display:grid;place-items:center;color:#c18aff;flex:none}.file-info{min-width:0;flex:1}.file-name{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.file-size{font-size:11px;color:var(--muted)}.remove{color:#aaa5b5;background:none;font-size:19px;padding:3px 7px}.room{display:flex;gap:8px;margin-top:13px}.room input{min-width:0;flex:1;background:#101016;border:1px solid var(--line);color:var(--text);border-radius:11px;padding:12px;font-size:12px}.sharebox{margin-top:18px;padding-top:17px;border-top:1px solid var(--line)}.sharebox .small{margin-top:12px}.small,.hint{font-size:11px;color:var(--muted);line-height:1.6}.status{display:flex;gap:9px;align-items:center;color:var(--muted);font-size:11px;margin-top:17px}.dot{width:8px;height:8px;background:#686575;border-radius:50%;flex:none}.dot.good{background:var(--good);box-shadow:0 0 12px #b4e90077}.dot.wait{background:#e5b85a}.dot.bad{background:var(--bad)}.transfer{margin-top:15px;padding:15px;border:1px solid var(--line);background:#111117;border-radius:13px;display:none}.transfer-top{display:flex;justify-content:space-between;gap:10px;font-size:12px;margin-bottom:9px}.bar{height:7px;background:#302d3a;border-radius:20px;overflow:hidden}.bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#7900ed,#b4e900);border-radius:20px;transition:width .15s}.joinrow{display:flex;gap:9px;margin-top:16px}.joinrow input{min-width:0;flex:1;background:#101016;border:1px solid var(--line);color:var(--text);border-radius:11px;padding:13px;font-size:13px}.incoming{margin-top:16px;padding:16px;border:1px solid #665039;background:#2a2118;border-radius:13px;display:none}.incoming .primary{margin-top:12px}.qr{display:none;margin-top:13px;padding:10px;background:#fff;border-radius:10px;width:max-content}.qr canvas,.qr img{display:block}.notice{font-size:11px;color:#c5b98e;background:#b48b3512;border:1px solid #b48b3535;padding:10px 12px;border-radius:10px;margin-top:16px}.hidden{display:none!important}.footer{text-align:center;color:#696675;font-size:10px;margin-top:36px}.divider{height:1px;background:var(--line);margin:19px 0}
+@media(max-width:560px){.shell{width:calc(100% - 28px);padding-top:14px}.top{margin-bottom:58px}.secure{font-size:10px}.home h1{letter-spacing:-2px}.home .intro{margin-bottom:30px;font-size:13px}.choices{grid-template-columns:1fr;gap:11px}.choice{min-height:135px;padding:19px;display:grid;grid-template-columns:54px 1fr;grid-template-rows:auto auto;column-gap:13px;align-content:center}.choice .ico{grid-row:1/3;margin:0;width:48px;height:48px}.choice b{align-self:end;font-size:19px}.choice small{align-self:start}.work-head h1{font-size:27px}.joinrow{flex-direction:column}.joinrow .primary{width:100%}.room{flex-wrap:wrap}.room input{flex-basis:100%}}
 </style>
 </head>
 <body>
 <div class="shell">
 <header class="top">
-  <div class="brand"><div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M5 17v3h14v-3"/></svg></div>DropLink</div>
-  <div class="privacy">● Private by design</div>
+  <div class="brand"><img src="assets/lintair-logo.png" alt="Lintair logo"><span>lintair</span></div>
+  <div class="secure">● Private by design</div>
 </header>
-<section class="hero">
-  <div class="eyebrow">No cloud uploads. No accounts.</div>
-  <h1>Send files.<br><span style="background:linear-gradient(90deg,#91a0ff,#c18aff);-webkit-background-clip:text;background-clip:text;color:transparent">Not through a server.</span></h1>
-  <p>Share files directly between devices with a secure peer-to-peer connection.</p>
+
+<main>
+<section id="homeView" class="view home active">
+  <h1>Move files.<br><span>Not through the cloud.</span></h1>
+  <p class="intro">Choose how you want to get started.</p>
+  <div class="choices">
+    <button class="choice" id="homeSend">
+      <span class="ico"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m-5 5 5-5 5 5"/><path d="M4 16v4h16v-4"/></svg></span>
+      <b>Send</b><small>Share files with another device</small>
+    </button>
+    <button class="choice receive" id="homeReceive">
+      <span class="ico"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12m-5-5 5 5 5-5"/><path d="M4 16v4h16v-4"/></svg></span>
+      <b>Receive</b><small>Get files from another device</small>
+    </button>
+  </div>
+  <div class="home-foot">No account · Direct device-to-device transfer</div>
 </section>
-<main class="layout">
-<section class="card">
-  <h2>Start a transfer</h2><p class="sub">Choose files to send, or join someone else's transfer.</p>
-  <div class="mode"><button id="sendTab" class="active">Send files</button><button id="receiveTab">Receive files</button></div>
-  <div id="sendPanel">
+
+<section id="sendView" class="view workspace">
+  <button class="back" id="sendBack">← <span>Home</span></button>
+  <div class="work-head"><div><h1>Send files</h1><p>Select what you want to share.</p></div></div>
+  <section class="panel">
     <div class="drop" id="drop">
-      <div class="drop-icon"><svg width="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V4m-5 5 5-5 5 5"/><path d="M4 16v4h16v-4"/></svg></div>
-      <strong>Drop files here</strong><p>or choose files from your device</p>
+      <div class="drop-icon"><svg width="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m-5 5 5-5 5 5"/><path d="M4 16v4h16v-4"/></svg></div>
+      <strong>Drop files here</strong><p>or choose from your device</p>
       <button class="secondary" id="choose">Choose files</button>
       <input id="files" type="file" multiple hidden>
     </div>
     <div id="fileList" class="file-list"></div>
-    <button class="primary" id="create" style="width:100%;margin-top:15px" disabled>Create sharing link</button>
-    <div id="shareBox" class="hidden">
+    <button class="primary wide" id="create" disabled>Create sharing link</button>
+    <div id="shareBox" class="sharebox hidden">
       <div class="room"><input id="shareUrl" readonly aria-label="Sharing link"><button class="secondary" id="copy">Copy link</button></div>
       <div class="room"><input id="roomCode" readonly aria-label="Room code"><button class="secondary" id="copyCode">Copy code</button></div>
       <div class="qr" id="qr"></div>
       <p class="small">Keep this page open while the receiver connects.</p>
     </div>
-  </div>
-  <div id="receivePanel" class="hidden">
-    <p class="hint">Paste the sharing link or enter the room code you received.</p>
-    <div class="room"><input id="joinCode" placeholder="Paste link or room code"><button class="primary" id="join">Connect</button></div>
-    <div id="incoming" class="transfer">
+    <div class="status"><span class="dot" class="dot status-dot"></span><span class="status-label">Not connected</span></div>
+    <div class="transfer" class="transfer progress-box">
+      <div class="transfer-top"><b class="progress-label">Transferring</b><span class="progress-pct">0%</span></div>
+      <div class="bar"><i class="progress-bar"></i></div>
+      <div class="transfer-top" style="margin:9px 0 0;color:#9693a4"><span class="progress-detail">Preparing…</span><span class="progress-speed">—</span></div>
+    </div>
+    <div class="notice">Keep this page open during the transfer. Direct connections may not work on every network yet.</div>
+  </section>
+</section>
+
+<section id="receiveView" class="view workspace">
+  <button class="back" id="receiveBack">← <span>Home</span></button>
+  <div class="work-head"><div><h1>Receive files</h1><p>Join a sender to receive their files.</p></div></div>
+  <section class="panel">
+    <label class="small" for="joinCode">SHARING LINK OR CODE</label>
+    <div class="joinrow"><input id="joinCode" placeholder="Paste link or enter code" autocomplete="off"><button class="primary" id="join">Connect</button></div>
+    <div id="incoming" class="incoming">
       <div class="transfer-top"><b id="incomingName">Incoming transfer</b><span id="incomingSize"></span></div>
-      <p class="hint">The sender is ready to share files. Accept to begin receiving.</p>
+      <p class="hint">Review the incoming files before accepting.</p>
       <button class="primary" id="accept">Accept transfer</button>
     </div>
-  </div>
-  <div class="status"><span class="dot" id="dot"></span><span id="status">Not connected</span></div>
-  <div class="transfer" id="progressBox">
-    <div class="transfer-top"><b id="progressLabel">Transferring</b><span id="progressPct">0%</span></div>
-    <div class="bar"><i id="progressBar"></i></div>
-    <div class="transfer-top" style="margin:9px 0 0;color:#8d98aa"><span id="progressDetail">Preparing…</span><span id="speed">—</span></div>
-  </div>
-  <div class="notice">Early build: transfers require both devices to keep this page open. Direct connections may not work on every network until a TURN relay is configured.</div>
+    <div class="status"><span class="dot" class="dot status-dot"></span><span class="status-label">Not connected</span></div>
+    <div class="transfer" class="transfer progress-box">
+      <div class="transfer-top"><b class="progress-label">Transferring</b><span class="progress-pct">0%</span></div>
+      <div class="bar"><i class="progress-bar"></i></div>
+      <div class="transfer-top" style="margin:9px 0 0;color:#9693a4"><span class="progress-detail">Preparing…</span><span class="progress-speed">—</span></div>
+    </div>
+    <div class="notice">Only connect to someone you trust. Keep this page open until downloads finish.</div>
+  </section>
 </section>
-<aside class="card">
-  <h2>Simple. Direct. Private.</h2><p class="sub">Your files stay between your devices.</p>
-  <div class="steps">
-    <div class="step"><div class="step-no">01</div><div><b>Select your files</b><span>Choose one or multiple files.</span></div></div>
-    <div class="step"><div class="step-no">02</div><div><b>Share the link</b><span>Send the link or room code.</span></div></div>
-    <div class="step"><div class="step-no">03</div><div><b>Connect directly</b><span>Your browsers establish a peer connection.</span></div></div>
-    <div class="step"><div class="step-no">04</div><div><b>Receive the files</b><span>Download when the transfer completes.</span></div></div>
-  </div>
-  <div class="divider"></div>
-  <p class="hint"><b style="color:#e9edf6">How privacy works</b><br>WebRTC encrypts data in transit. The signalling server only helps the two browsers find each other; it does not receive file contents.</p>
-  <p class="small" style="margin-top:16px">DropLink · Prototype v0.1</p>
-</aside>
 </main>
-<div class="footer">A peer-to-peer transfer prototype · Keep your sharing code private</div>
+<div class="footer">Lintair · Direct file sharing</div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
 <script>
@@ -80,9 +94,14 @@ button,input{font:inherit}button{cursor:pointer;border:0}.shell{max-width:1000px
 const $=id=>document.getElementById(id);
 const state={files:[],ws:null,pc:null,dc:null,room:null,role:null,accepted:false,receiveQueue:[],current:null,received:[],bytes:0,total:0,lastBytes:0,lastAt:0};
 const CHUNK=16*1024;
-function status(s,kind=''){ $('status').textContent=s; $('dot').className='dot '+kind; }
+function showView(v){['homeView','sendView','receiveView'].forEach(id=>$(id).classList.toggle('active',id===v));}
+$('homeSend').onclick=()=>showView('sendView');
+$('homeReceive').onclick=()=>showView('receiveView');
+$('sendBack').onclick=()=>showView('homeView');
+$('receiveBack').onclick=()=>showView('homeView');
+function status(s,kind=''){document.querySelectorAll('.status-label').forEach(el=>el.textContent=s);document.querySelectorAll('.status-dot').forEach(el=>el.className='dot status-dot '+kind);}
 function fmt(n){if(!Number.isFinite(n))return '—';const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return `${n.toFixed(i?1:0)} ${u[i]}`;}
-function setProgress(label,pct,detail,speed='—'){ $('progressBox').style.display='block';$('progressLabel').textContent=label;$('progressPct').textContent=Math.round(pct)+'%';$('progressBar').style.width=Math.max(0,Math.min(100,pct))+'%';$('progressDetail').textContent=detail;$('speed').textContent=speed; }
+function setProgress(label,pct,detail,speed='—'){document.querySelectorAll('.progress-box').forEach(el=>el.style.display='block');document.querySelectorAll('.progress-label').forEach(el=>el.textContent=label);document.querySelectorAll('.progress-pct').forEach(el=>el.textContent=Math.round(pct)+'%');document.querySelectorAll('.progress-bar').forEach(el=>el.style.width=Math.max(0,Math.min(100,pct))+'%');document.querySelectorAll('.progress-detail').forEach(el=>el.textContent=detail);document.querySelectorAll('.progress-speed').forEach(el=>el.textContent=speed); }
 function wsUrl(){const p=location.protocol==='https:'?'wss:':'ws:';return `${p}//${location.host}`;}
 function connectSignal(){return new Promise((resolve,reject)=>{const ws=new WebSocket(wsUrl());state.ws=ws;const timer=setTimeout(()=>reject(new Error('Signalling server timed out')),9000);ws.onopen=()=>{clearTimeout(timer);resolve(ws)};ws.onerror=()=>{clearTimeout(timer);reject(new Error('Cannot reach signalling server'))};ws.onmessage=async ev=>{let m;try{m=JSON.parse(ev.data)}catch{return}await onSignal(m)};ws.onclose=()=>{if(state.pc)status('Signalling disconnected; peer connection may remain active','wait')};});}
 function signal(m){if(state.ws&&state.ws.readyState===WebSocket.OPEN)state.ws.send(JSON.stringify(m));}
@@ -117,9 +136,11 @@ function renderFiles(){$('fileList').innerHTML='';state.files.forEach((f,i)=>{co
 const drop=$('drop');['dragenter','dragover'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.add('drag')}));['dragleave','drop'].forEach(t=>drop.addEventListener(t,e=>{e.preventDefault();drop.classList.remove('drag')}));drop.addEventListener('drop',e=>addFiles(e.dataTransfer.files));
 $('create').onclick=async()=>{try{$('create').disabled=true;state.role='sender';status('Creating private room…','wait');await connectSignal();signal({type:'create'});}catch(e){status(e.message,'bad');$('create').disabled=false}};
 $('copy').onclick=()=>copy($('shareUrl').value);$('copyCode').onclick=()=>copy(state.room||'');function copy(t){navigator.clipboard?.writeText(t).then(()=>status('Copied to clipboard','good')).catch(()=>status('Copy unavailable — select the text','wait'))}
-$('sendTab').onclick=()=>switchMode('send');$('receiveTab').onclick=()=>switchMode('receive');function switchMode(m){$('sendPanel').classList.toggle('hidden',m!=='send');$('receivePanel').classList.toggle('hidden',m!=='receive');$('sendTab').classList.toggle('active',m==='send');$('receiveTab').classList.toggle('active',m==='receive')}
 $('join').onclick=async()=>{try{let code=$('joinCode').value.trim();if(code.includes('#'))code=code.split('#').pop();if(code.includes('/'))code=code.split('/').pop();if(!/^[A-Z0-9]{6,12}$/i.test(code))throw new Error('Enter a valid sharing link or room code');state.room=code.toUpperCase();state.role='receiver';status('Connecting to sender…','wait');await connectSignal();makePeer();signal({type:'join',room:state.room});}catch(e){status(e.message,'bad')}};
 $('accept').onclick=()=>{if(!state.dc||state.dc.readyState!=='open'){status('Peer connection is not ready yet','wait');return}state.total=(state.manifest||[]).reduce((a,f)=>a+f.size,0);$('incoming').style.display='none';state.dc.send(JSON.stringify({kind:'accepted'}));status('Receiving files…','good')};
+// Shared links prefill the receiver code; user can choose Connect.
+if(location.hash.length>1){$('joinCode').value=location.href;showView('receiveView');}
 })();
 </script>
-</body></html>
+</body>
+</html>
