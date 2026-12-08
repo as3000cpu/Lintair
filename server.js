@@ -1,11 +1,14 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 8080;
 const ROOT = __dirname;
 const rooms = new Map();
+const ROOM_LIFETIME = 60 * 60 * 1000;
+const DISCONNECT_GRACE = 10 * 60 * 1000;
 
 const server = http.createServer((req, res) => {
   let pathname = decodeURIComponent((req.url || '/').split('?')[0]);
@@ -37,14 +40,34 @@ const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function makeCode() {
   let code = '';
-  for (let i = 0; i < 8; i++) code += alphabet[Math.floor(Math.random() * alphabet.length)];
+  for (let i = 0; i < 8; i++) code += alphabet[crypto.randomInt(alphabet.length)];
   return code;
 }
 function send(ws, message) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(message));
 }
-function removeRoomIfEmpty(room) {
-  if (room && room.peers.size === 0) rooms.delete(room.id);
+function attach(ws, room, role) {
+  ws.room = room;
+  ws.role = role;
+  if (role === 'sender') {
+    room.sender = ws;
+    room.senderDisconnectedAt = null;
+  } else {
+    room.receiver = ws;
+  }
+}
+function detach(ws) {
+  const room = ws.room;
+  if (!room) return;
+  if (ws.role === 'sender' && room.sender === ws) {
+    room.sender = null;
+    room.senderDisconnectedAt = Date.now();
+    send(room.receiver, { type: 'sender-offline', gracePeriod: DISCONNECT_GRACE });
+  } else if (ws.role === 'receiver' && room.receiver === ws) {
+    room.receiver = null;
+    send(room.sender, { type: 'receiver-offline' });
+  }
+  ws.room = null;
 }
 
 wss.on('connection', ws => {
@@ -56,59 +79,84 @@ wss.on('connection', ws => {
     if (msg.type === 'create') {
       let id;
       do { id = makeCode(); } while (rooms.has(id));
-      const room = { id, peers: new Set([ws]), sender: ws, created: Date.now() };
+      const room = {
+        id,
+        token: crypto.randomBytes(32).toString('hex'),
+        sender: null,
+        receiver: null,
+        created: Date.now(),
+        senderDisconnectedAt: null
+      };
       rooms.set(id, room);
-      ws.room = room;
-      ws.role = 'sender';
-      return send(ws, { type: 'created', room: id });
+      attach(ws, room, 'sender');
+      return send(ws, { type: 'created', room: id, resumeToken: room.token });
     }
 
     if (msg.type === 'join') {
       const room = rooms.get(String(msg.room || '').toUpperCase());
-      if (!room || Date.now() - room.created > 60 * 60 * 1000) {
+      if (!room || Date.now() - room.created > ROOM_LIFETIME) {
         return send(ws, { type: 'error', message: 'Room not found or expired' });
       }
-      if (room.peers.size >= 2) {
+      if (room.receiver && room.receiver.readyState === 1) {
         return send(ws, { type: 'error', message: 'This room already has a receiver' });
       }
-      room.peers.add(ws);
-      ws.room = room;
-      ws.role = 'receiver';
-      send(ws, { type: 'joined', room: room.id });
-      send(room.sender, { type: 'peer-joined' });
+      attach(ws, room, 'receiver');
+      send(ws, { type: 'joined', room: room.id, senderOnline: !!(room.sender && room.sender.readyState === 1) });
+      if (room.sender) send(room.sender, { type: 'peer-joined' });
+      return;
+    }
+
+    // Only the original sender, using its secret resume token, can reclaim a room.
+    if (msg.type === 'reconnect') {
+      const room = rooms.get(String(msg.room || '').toUpperCase());
+      if (!room || Date.now() - room.created > ROOM_LIFETIME) {
+        return send(ws, { type: 'error', message: 'Room not found or expired. Create a new link.' });
+      }
+      if (typeof msg.token !== 'string' || msg.token !== room.token) {
+        return send(ws, { type: 'error', message: 'Could not verify this sender session.' });
+      }
+      if (room.sender && room.sender.readyState === 1) {
+        return send(ws, { type: 'error', message: 'Sender is already connected.' });
+      }
+      if (room.senderDisconnectedAt && Date.now() - room.senderDisconnectedAt > DISCONNECT_GRACE) {
+        return send(ws, { type: 'error', message: 'The sender reconnection period expired. Create a new link.' });
+      }
+      attach(ws, room, 'sender');
+      send(ws, { type: 'reconnected', room: room.id });
+      if (room.receiver) {
+        send(room.receiver, { type: 'sender-reconnected' });
+        send(ws, { type: 'peer-joined' });
+      }
       return;
     }
 
     if (msg.type === 'signal') {
       const room = ws.room;
       if (!room) return send(ws, { type: 'error', message: 'Join a room first' });
-      for (const peer of room.peers) {
-        if (peer !== ws) send(peer, { type: 'signal', data: msg.data });
-      }
+      const peer = ws.role === 'sender' ? room.receiver : room.sender;
+      send(peer, { type: 'signal', data: msg.data });
     }
   });
 
-  ws.on('close', () => {
-    const room = ws.room;
-    if (!room) return;
-    room.peers.delete(ws);
-    for (const peer of room.peers) send(peer, { type: 'error', message: 'The other device disconnected' });
-    removeRoomIfEmpty(room);
-  });
+  ws.on('close', () => detach(ws));
+  ws.on('error', () => detach(ws));
 });
 
 setInterval(() => {
   for (const [id, room] of rooms) {
-    if (Date.now() - room.created > 60 * 60 * 1000) {
-      for (const peer of room.peers) {
-        send(peer, { type: 'error', message: 'Room expired' });
-        peer.close();
-      }
+    const expired = Date.now() - room.created > ROOM_LIFETIME;
+    const graceExpired = !room.sender && room.senderDisconnectedAt &&
+      Date.now() - room.senderDisconnectedAt > DISCONNECT_GRACE;
+    if (expired || graceExpired) {
+      send(room.sender, { type: 'error', message: 'Room expired' });
+      send(room.receiver, { type: 'error', message: 'Room expired' });
+      if (room.sender) room.sender.close();
+      if (room.receiver) room.receiver.close();
       rooms.delete(id);
     }
   }
-}, 5 * 60 * 1000).unref();
+}, 30 * 1000).unref();
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`DropLink listening on port ${PORT}`);
+  console.log(`Lintair signalling server listening on port ${PORT}`);
 });
