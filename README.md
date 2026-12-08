@@ -1,4 +1,4 @@
-# DropLink — P2P file sharing prototype
+# Lintair — P2P file sharing prototype
 
 ## Architecture
 - `public/index.html`: responsive sender/receiver UI and WebRTC client.
