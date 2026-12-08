@@ -9,6 +9,7 @@ const ROOT = __dirname;
 const rooms = new Map();
 const ROOM_LIFETIME = 60 * 60 * 1000;
 const DISCONNECT_GRACE = 10 * 60 * 1000;
+const HEARTBEAT_INTERVAL = 25 * 1000;
 
 const server = http.createServer((req, res) => {
   let pathname = decodeURIComponent((req.url || '/').split('?')[0]);
@@ -71,6 +72,8 @@ function detach(ws) {
 }
 
 wss.on('connection', ws => {
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', raw => {
     let msg;
     try { msg = JSON.parse(raw.toString()); }
@@ -84,6 +87,7 @@ wss.on('connection', ws => {
         token: crypto.randomBytes(32).toString('hex'),
         sender: null,
         receiver: null,
+        receiverToken: null,
         created: Date.now(),
         senderDisconnectedAt: null
       };
@@ -100,8 +104,9 @@ wss.on('connection', ws => {
       if (room.receiver && room.receiver.readyState === 1) {
         return send(ws, { type: 'error', message: 'This room already has a receiver' });
       }
+      room.receiverToken = crypto.randomBytes(32).toString('hex');
       attach(ws, room, 'receiver');
-      send(ws, { type: 'joined', room: room.id, senderOnline: !!(room.sender && room.sender.readyState === 1) });
+      send(ws, { type: 'joined', room: room.id, receiverToken: room.receiverToken, senderOnline: !!(room.sender && room.sender.readyState === 1) });
       if (room.sender) send(room.sender, { type: 'peer-joined' });
       return;
     }
@@ -115,18 +120,41 @@ wss.on('connection', ws => {
       if (typeof msg.token !== 'string' || msg.token !== room.token) {
         return send(ws, { type: 'error', message: 'Could not verify this sender session.' });
       }
-      if (room.sender && room.sender.readyState === 1) {
-        return send(ws, { type: 'error', message: 'Sender is already connected.' });
+      if (room.sender && room.sender !== ws) {
+        // A mobile browser may retain a stale OPEN socket after app switching.
+        const oldSender = room.sender;
+        oldSender.room = null;
+        oldSender.close();
       }
       if (room.senderDisconnectedAt && Date.now() - room.senderDisconnectedAt > DISCONNECT_GRACE) {
         return send(ws, { type: 'error', message: 'The sender reconnection period expired. Create a new link.' });
       }
       attach(ws, room, 'sender');
       send(ws, { type: 'reconnected', room: room.id });
-      if (room.receiver) {
+      if (room.receiver && room.receiver.readyState === 1) {
         send(room.receiver, { type: 'sender-reconnected' });
         send(ws, { type: 'peer-joined' });
       }
+      return;
+    }
+
+    // Allow the same receiver to reclaim its room after mobile browser suspension/reload.
+    if (msg.type === 'reconnect-receiver') {
+      const room = rooms.get(String(msg.room || '').toUpperCase());
+      if (!room || Date.now() - room.created > ROOM_LIFETIME) {
+        return send(ws, { type: 'error', message: 'Room not found or expired' });
+      }
+      if (typeof msg.token !== 'string' || !room.receiverToken || msg.token !== room.receiverToken) {
+        return send(ws, { type: 'error', message: 'Could not verify this receiver session. Rejoin using the sharing link.' });
+      }
+      const oldReceiver = room.receiver;
+      if (oldReceiver && oldReceiver !== ws) {
+        oldReceiver.room = null;
+        oldReceiver.close();
+      }
+      attach(ws, room, 'receiver');
+      send(ws, { type: 'receiver-reconnected', room: room.id, senderOnline: !!(room.sender && room.sender.readyState === 1) });
+      if (room.sender) send(room.sender, { type: 'peer-joined' });
       return;
     }
 
@@ -141,6 +169,15 @@ wss.on('connection', ws => {
   ws.on('close', () => detach(ws));
   ws.on('error', () => detach(ws));
 });
+
+const heartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    try { ws.ping(); } catch { ws.terminate(); }
+  }
+}, HEARTBEAT_INTERVAL);
+heartbeat.unref();
 
 setInterval(() => {
   for (const [id, room] of rooms) {
