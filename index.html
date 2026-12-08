@@ -68,7 +68,7 @@ button,input{font:inherit}button{cursor:pointer;border:0}.shell{width:calc(100% 
       <b>Receive</b><small>Get files from another device</small>
     </button>
   </div>
-  <div class="home-foot">No account · Direct device-to-device transfer</div>
+  <div class="home-foot">No account · Direct device-to-device transfer. end-2-end encrypted.</div>
 </section>
 
 <section id="sendView" class="view workspace">
@@ -84,7 +84,7 @@ button,input{font:inherit}button{cursor:pointer;border:0}.shell{width:calc(100% 
     <div id="fileList" class="file-list"></div>
     <button class="primary wide" id="create" disabled>Create sharing link</button>
     <div id="shareBox" class="sharebox hidden">
-      <div class="room"><input id="shareUrl" readonly aria-label="Sharing link"><button class="secondary" id="copy">Copy link</button></div><div class="share-actions"><button class="primary" id="shareLink">Share link</button><button class="secondary" id="generateQr">Generate QR</button></div>
+      <div class="room"><input id="shareUrl" readonly aria-label="Sharing link"><button class="secondary" id="copy">Copy link</button></div><div class="share-actions"><button class="primary" id="shareLink">Share link</button><button class="secondary" id="generateQr">Generate QR -coming later- </button></div>
       <div class="room"><input id="roomCode" readonly aria-label="Room code"><button class="secondary" id="copyCode">Copy code</button></div>
       <div class="qr" id="qr"></div>
       <p class="small">Keep this page open while the receiver connects.</p>
@@ -103,12 +103,12 @@ button,input{font:inherit}button{cursor:pointer;border:0}.shell{width:calc(100% 
   <button class="back" id="savedBack">← <span>Back to Home</span></button>
   <div class="work-head"><div><h1>Saved Devices</h1><p>Keep device names and Lintair IDs on this device.</p></div></div>
   <div class="saved-card">
-    <p class="small">YOUR LINTAIR DEVICE ID</p>
+    <p class="small">YOUR LINTAIR ID</p>
     <div class="room"><input id="myDeviceId" readonly><button class="secondary" id="copyMyId">Copy ID</button></div>
     <div class="divider"></div>
     <form class="saved-form" id="savedForm"><input id="deviceName" maxlength="40" placeholder="Device name (e.g. My iPad)" required><input id="deviceId" maxlength="32" placeholder="Their Lintair device ID" required><button class="primary" type="submit">Save device</button></form>
     <div id="savedList" class="saved-list"></div>
-    <p class="small">Saved devices are stored only in this browser. Device IDs are address-book labels for now; they do not send notifications or automatically connect devices.</p>
+    <p class="small">Saved devices are stored only in this browser. Device IDs are address-book labels for now; they do not send notifications or automatically connect devices.. THIS FEATURE IS WORK IN PROGRESS!!! </p>
   </div>
 </section>
 <section id="receiveView" class="view workspace">
