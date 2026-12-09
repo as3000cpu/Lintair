@@ -96,11 +96,13 @@
             <button class="btn" id="chooseFiles" type="button"><svg class="ic"><use href="#i-file"/></svg>Choose files</button>
             <button class="btn ghost" id="chooseFolder" type="button" hidden><svg class="ic"><use href="#i-folder"/></svg>Choose folder</button>
           </div>
+          <p class="ios-hint" id="iosHint" hidden><svg class="ic sm"><use href="#i-info"/></svg><span>For original video quality, choose your video from Files.</span></p>
           <input id="fileInput" type="file" multiple hidden>
           <input id="folderInput" type="file" webkitdirectory multiple hidden>
         </div>
         <ul class="files" id="fileList" aria-live="polite"></ul>
         <p class="muted small" id="fileSummary" hidden></p>
+        <div class="notice warn" id="videoNotice" role="status" hidden><svg class="ic"><use href="#i-alert"/></svg><span>This video may have been optimized by your device. To preserve the original quality, try selecting it from Files.</span></div>
         <div class="opts" id="sendOpts" hidden>
           <label class="field"><span>Link expires after</span><select id="ttlSel"></select></label>
           <label class="field"><span>Devices that can receive</span><select id="maxSel"></select></label>
@@ -133,6 +135,7 @@
 
         <div class="card">
           <div class="card-title"><h2>Receivers</h2></div>
+          <div class="keepopen" id="sendKeepOpen" role="status" hidden><svg class="ic"><use href="#i-alert"/></svg><span>Please keep this page open until the transfer is complete.</span></div>
           <p class="muted" id="noPeers">Waiting for a device to join. Keep this page open.</p>
           <ul class="peers" id="peerList"></ul>
           <div class="row wrap actions">
@@ -158,6 +161,7 @@
       <div class="card" id="recvSession" hidden>
         <div class="card-title"><h2>Connection</h2><span class="pill" id="recvPill">Connecting</span></div>
         <p class="muted" id="recvStatus">Connecting…</p>
+        <div class="keepopen" id="recvKeepOpen" role="status" hidden><svg class="ic"><use href="#i-alert"/></svg><span>Please keep this page open until the transfer is complete.</span></div>
         <div id="offer" hidden>
           <h3>Incoming files</h3>
           <ul class="files" id="offerFiles"></ul>
@@ -169,7 +173,7 @@
         </div>
         <div id="recvProgress" hidden>
           <div class="progress-head"><b id="recvLabel">Receiving</b><span id="recvPct">0%</span></div>
-          <div class="bar"><i id="recvBar"></i></div>
+          <div class="bar-track" id="recvTrack"><div class="bar"><i id="recvBar"></i></div></div>
           <div class="progress-head muted small"><span id="recvDetail"></span><span id="recvSpeed"></span></div>
           <ul class="files" id="recvFiles"></ul>
         </div>
@@ -258,6 +262,7 @@
         <details><summary>Transfer stuck on "Connecting"?</summary><p>Both devices must be online. Some corporate or mobile networks block direct connections; in that case the site's operator needs to configure a TURN relay. Try switching one device from Wi-Fi to mobile data (or the reverse).</p></details>
         <details><summary>I switched apps or locked my phone.</summary><p>Lintair reconnects automatically when you return. If the connection dropped, the transfer picks up from the last fully verified 1&nbsp;MiB block as long as both pages stay open. If the browser closed the page, start again.</p></details>
         <details><summary>Large files on phones</summary><p>Receiving browsers other than desktop Chrome/Edge keep incoming data in the browser's memory/disk cache until the file is saved, so very large files (multiple GB) may fail on phones. Prefer a desktop Chromium browser for those.</p></details>
+        <details><summary>My video from iPhone or iPad Photos arrived smaller</summary><p>Lintair sends exactly the bytes your browser gives it and checks every block, so it never compresses or converts a file. But when you pick a video from the <b>Photos</b> library, iOS and iPadOS may hand the browser an optimized copy instead of the original, so the size shown under the file name when you select it can already be smaller than the original. To send the original, choose the video from <b>Files</b>: save or export it to Files first (for example <b>Share → Save to Files</b>, or export from your editing app to Files), then in Lintair tap <b>Choose files</b> and pick it from the Files browser. Selecting from Photos still works if you don't need the original quality. Tip: check the size under the file name before you create the link.</p></details>
         <details><summary>Folders</summary><p>Choose <b>Choose folder</b> (desktop browsers) or drop a folder. Files are sent individually and saved without sub-folders; the original path is shown in the list.</p></details>
         <details><summary>Saved Devices</summary><p>Share your Lintair ID or QR code, add each other, and you can see when a saved device is online and send it a request. There are no push notifications: the other device must have Lintair open.</p></details>
         <details><summary>Is it really private?</summary><p>See the <a href="/privacy" data-nav="/privacy">Privacy Policy</a> for exactly what the server handles.</p></details>
