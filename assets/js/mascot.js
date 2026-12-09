@@ -1,5 +1,5 @@
 // Lint — Lintair's bird mascot. Pure DOM + CSS + Web Animations: no dependencies, no images, no network.
-// Lives on the home page; on other pages it only appears briefly (small, non-blocking) for real events.
+// Lives on the home page ONLY: on every other route it is hidden immediately and none of its bubbles, reactions or fly-bys run.
 // Never intercepts taps outside its own small hit area and never touches transfers or scrolling.
 import { MESSAGES, POOLS, makePicker } from './messages.js';
 
@@ -65,12 +65,19 @@ export class Lint {
   // ───── presence ─────
   setEnabled(on) {
     this.enabled = !!on;
-    if (!on) { this.hideBubble(false); this.clearFlyers(); this.setState('away'); } else this.setRoute(this.route);
+    if (!on) { this.retire(); } else this.setRoute(this.route);
+  }
+  get onHome() { return this.route === '/'; }
+  /** Hide everything right now (no exit animation): used whenever Lint must not be on screen. */
+  retire() {
+    clearTimeout(this.bubbleTimer); clearTimeout(this.leaveTimer); this.leaveToken = (this.leaveToken || 0) + 1;
+    this.bubbleOpen = false; this.bubble.hidden = true; this.el.classList.remove('flapping', 'alert', 'compact', 'tucked');
+    this.clearFlyers(); this.setState('away');
   }
   setRoute(p) {
     this.route = p;
     if (!this.enabled) return;
-    if (p === '/') this.dock(); else if (this.state === 'docked') { this.hideBubble(false); this.leave(); }
+    if (p === '/') this.dock(); else this.retire();
   }
   setState(s) { this.state = s; this.el.dataset.state = s; if (s !== 'away') this.queueLayout(); }
   async dock() {
@@ -87,7 +94,7 @@ export class Lint {
   }
   /** Appear small (non-interactive) on a non-home page for a moment. */
   guest(ms) {
-    if (!this.enabled) return false;
+    if (!this.enabled || !this.onHome) return false;
     clearTimeout(this.leaveTimer); this.leaveToken = (this.leaveToken || 0) + 1;
     if (this.state === 'away') { this.setState('guest'); if (!reduced()) anim(this.stage, [{ opacity: 0, transform: 'translateX(24px)' }, { opacity: 1, transform: 'none' }], { duration: 300, easing: 'cubic-bezier(.2,.8,.2,1)' }); }
     if (this.state === 'guest') this.leaveTimer = setTimeout(() => { if (!this.bubbleOpen) this.leave(); }, ms);
@@ -97,7 +104,7 @@ export class Lint {
   // ───── messages ─────
   /** say('success') → next line from that category. opts: { auto, once, index, text, ttl } */
   say(cat, opts = {}) {
-    if (!this.enabled) return false;
+    if (!this.enabled || !this.onHome) return false;
     if (opts.auto) {
       if (this.muted) return false;
       if (opts.once) { if (this.once.has(opts.once)) return false; }
@@ -111,6 +118,7 @@ export class Lint {
     return true;
   }
   showBubble(text, { auto = false, ttl } = {}) {
+    if (!this.enabled || !this.onHome) return;
     if (this.state === 'away') this.guest(ttl || 7000);
     clearTimeout(this.bubbleTimer); clearTimeout(this.leaveTimer);
     this.textEl.textContent = text; this.bubbleAuto = auto; this.bubbleOpen = true;
@@ -156,12 +164,12 @@ export class Lint {
         anim(this.env, [{ opacity: 1, transform: 'translateX(-50%) translateY(0) scale(1)' }, { opacity: 1, transform: 'translateX(-50%) translateY(-18px) scale(1.15)', offset: .55 }, { opacity: 0, transform: 'translateX(-50%) translateY(-30px) scale(.4)' }], { duration: 380, easing: 'ease-out' })
       ]);
       this.env.style.opacity = '';
-      this.showBubble(text);
+      if (this.onHome) this.showBubble(text);
     } finally { this.el.classList.remove('flapping'); this.stage.style.visibility = ''; this.env.style.opacity = ''; this.busy = false; }
   }
   /** Small context reactions: 'alert' (incoming request), 'happy' (connected). Silent, brief, never blocks. */
   react(kind) {
-    if (!this.enabled || this.muted || reduced()) return;
+    if (!this.enabled || !this.onHome || this.muted || reduced()) return;
     if (this.state === 'away' && !this.guest(1900)) return;
     if (this.state === 'away') return;
     this.el.classList.add('flapping'); setTimeout(() => this.el.classList.remove('flapping'), 700);
@@ -171,7 +179,7 @@ export class Lint {
   }
   /** Transfer finished and verified: Lint carries an envelope with a green check across the screen. */
   deliver() {
-    if (!this.enabled || this.muted || reduced()) return;
+    if (!this.enabled || !this.onHome || this.muted || reduced()) return;
     const W = window.innerWidth, H = window.innerHeight; const top = Math.max(96, Math.round(H * .2));
     const f = document.createElement('div'); f.className = 'lint-flyby flapping';
     f.innerHTML = `${birdSvg('lint-svg')}<div class="lint-env on">${envSvg(true)}</div>`;

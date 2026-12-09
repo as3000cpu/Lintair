@@ -4,7 +4,8 @@ import { settings, devices, history, roomStore, receiverStore } from './storage.
 import { SenderRoom, ReceiverRoom } from './session.js';
 import { loadIdentity } from './identity.js';
 import { Presence } from './presence.js';
-import { Lint } from './mascot.js';
+import { Lint, birdSvg } from './mascot.js';
+import { isIOS, isMp4Family, probeVideo, looksOptimized } from './videoinfo.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -78,6 +79,22 @@ const configReady = (() => {
 const ttlLabel = s => s < 3600 ? `${s / 60} minutes` : s === 3600 ? '1 hour' : `${s / 3600} hours`;
 
 const lint = new Lint({ enabled: settings.get().lint !== false });
+const paintLintFlag = on => { document.documentElement.dataset.lint = on ? 'on' : 'off'; };
+paintLintFlag(settings.get().lint !== false);
+
+// Lint rides along a progress bar: a small bird in its own lane above the bar (see .bar-track / .rider in app.css).
+function makeRider() {
+  const r = document.createElement('span'); r.className = 'rider flapping'; r.setAttribute('aria-hidden', '1');
+  const b = document.createElement('span'); b.className = 'rider-bob'; b.innerHTML = birdSvg('lint-svg'); r.append(b); return r;
+}
+/** pct 0-100. mode: 'run' (flying), 'idle' (hovering, e.g. reconnecting), 'fin' (fly away once, then stay hidden). */
+function setRider(track, pct, mode) {
+  const r = track?.querySelector('.rider'); if (!r) return;
+  r.style.setProperty('--p', String(Math.max(0, Math.min(1, pct / 100))));
+  if (r.classList.contains('gone')) return;
+  if (mode === 'fin') { if (!r.classList.contains('fin')) { r.classList.remove('idle'); r.classList.add('fin'); r.addEventListener('animationend', () => r.classList.add('gone'), { once: true }); if (matchMedia('(prefers-reduced-motion: reduce)').matches) r.classList.add('gone'); } return; }
+  r.classList.toggle('idle', mode === 'idle'); r.classList.toggle('flapping', mode !== 'idle');
+}
 
 let wakeLock = null;
 async function setWake(on) {
@@ -160,18 +177,25 @@ window.addEventListener('pageshow', () => { if (!menuOpen) { $('#scrim').hidden 
 const themeBtn = $('#themeToggle');
 const currentTheme = () => document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
 function paintThemeBtn() { const d = currentTheme() === 'dark'; themeBtn.setAttribute('aria-pressed', String(d)); themeBtn.setAttribute('aria-label', d ? 'Switch to light theme' : 'Switch to dark theme'); }
-function setTheme(t) {
+let themeAnimTimer = 0;
+function applyTheme(t) {
   const root = document.documentElement;
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) { root.classList.add('theme-anim'); setTimeout(() => root.classList.remove('theme-anim'), 380); }
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) { // the class and the attribute change in the same frame, so the cross-fade starts immediately
+    root.classList.add('theme-anim'); clearTimeout(themeAnimTimer); themeAnimTimer = setTimeout(() => root.classList.remove('theme-anim'), 420);
+  }
   root.setAttribute('data-theme', t);
-  try { localStorage.setItem('lintair.theme', t); } catch { /* storage blocked: applies for this visit only */ }
   $('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#08080b' : '#f6f5f2');
   paintThemeBtn();
 }
+function setTheme(t) {
+  applyTheme(t);
+  try { localStorage.setItem('lintair.theme', t); } catch { /* storage blocked: applies for this visit only */ }
+}
 themeBtn.onclick = () => setTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+window.addEventListener('storage', e => { if (e.key === 'lintair.theme' && (e.newValue === 'dark' || e.newValue === 'light') && e.newValue !== currentTheme()) applyTheme(e.newValue); }); // keep other open tabs in sync
 paintThemeBtn();
 const lintToggle = $('#lintToggle'); lintToggle.checked = settings.get().lint !== false;
-lintToggle.onchange = () => { settings.patch({ lint: lintToggle.checked }); lint.setEnabled(lintToggle.checked); };
+lintToggle.onchange = () => { settings.patch({ lint: lintToggle.checked }); lint.setEnabled(lintToggle.checked); paintLintFlag(lintToggle.checked); };
 let troubleAt = 0; // connection-trouble messages: at most one per 30 s
 const lintTrouble = kind => { if (Date.now() - troubleAt < 30000) return; if (lint.say(kind, { auto: true, urgent: true })) troubleAt = Date.now(); };
 
@@ -192,20 +216,29 @@ function addItems(list) {
   const known = new Set(S.items.map(itemKey)); let skipped = 0;
   for (const it of list) {
     if (S.items.length >= MAX_ITEMS) { skipped++; continue; }
-    if (!known.has(itemKey(it))) { S.items.push(it); known.add(itemKey(it)); }
+    if (!known.has(itemKey(it))) { S.items.push(it); known.add(itemKey(it)); checkVideo(it); }
   }
   if (skipped) toast(`Limit is ${MAX_ITEMS} files per transfer`, 'bad');
   renderItems();
+}
+// iOS only: a video picked from Photos may be an OS-optimised copy. Read-only look at its header (never modifies the file).
+const ON_IOS = isIOS();
+$('#iosHint').hidden = !ON_IOS;
+function checkVideo(it) {
+  if (!ON_IOS || it.vchecked || !isMp4Family(it.file)) return;
+  it.vchecked = true;
+  probeVideo(it.file).then(info => { if (looksOptimized(info)) { it.optimized = true; if (S.items.includes(it)) renderItems(); } }).catch(() => {});
 }
 function renderItems() {
   const ul = $('#fileList'); ul.replaceChildren();
   S.items.forEach((it, i) => ul.append(h('li', { class: 'item' },
     h('span', { class: 'ic-box' }, icon('file')),
-    h('div', { class: 'info' }, h('div', { class: 'nm', text: it.path ? it.path : it.file.name }), h('div', { class: 'meta', text: fmtBytes(it.file.size) })),
+    h('div', { class: 'info' }, h('div', { class: 'nm', text: it.path ? it.path : it.file.name }), h('div', { class: 'meta' }, it.optimized ? h('span', { class: 'tag warn', text: 'may be optimized' }) : null, h('span', { text: fmtBytes(it.file.size), style: null }))),
     h('button', { class: 'x', type: 'button', 'aria-label': `Remove ${it.file.name}`, onclick: () => { S.items.splice(i, 1); renderItems(); } }, icon('x')))));
   const total = S.items.reduce((a, i) => a + i.file.size, 0);
   $('#fileSummary').hidden = !S.items.length; $('#fileSummary').textContent = `${S.items.length} file${S.items.length === 1 ? '' : 's'} · ${fmtBytes(total)} total`;
   $('#sendOpts').hidden = !S.items.length; $('#createBtn').disabled = !S.items.length;
+  $('#videoNotice').hidden = !S.items.some(i => i.optimized); // non-blocking: never disables or changes Create link
 }
 async function readEntries(entry, base = '') {
   if (entry.isFile) return new Promise(res => entry.file(f => res([{ file: f, path: base ? safePath(base + '/' + f.name) : '' }]), () => res([])));
@@ -286,9 +319,10 @@ function showLink(code, expiresAt) {
 function closeSendRoom(clearStore = true) {
   if (S.room) { S.room.close(true); S.room = null; }
   for (const p of S.peers.values()) if (p.active) { p.active = false; bumpActive(-1); }
-  S.peers.clear(); clearInterval(S.expiryTimer);
+  S.peers.clear(); clearInterval(S.expiryTimer); syncSendWarn();
   if (clearStore) roomStore.clear();
 }
+const syncSendWarn = () => { $('#sendKeepOpen').hidden = ![...S.peers.values()].some(p => p.active); };
 function resetSendView() {
   closeSendRoom(true); S.target = null; S.resume = null;
   $('#sendShare').hidden = true; $('#sendPick').hidden = false; $('#createBtn').disabled = !S.items.length; $('#sendError').hidden = true; updateResumeNotice();
@@ -346,7 +380,7 @@ function onSenderEvent(d) {
     p.state = d.state; p.err = d.error || '';
     if (d.state === 'paused') lintTrouble('trouble');
     const sender = S.room?.peers.get(p.id)?.sender;
-    if (d.state === 'sending' && !p.active) { p.active = true; bumpActive(1); lint.say('sending', { auto: true, once: 'start:' + (sender?.tid || p.id) }); if (sender) { p.histId = sender.tid; sessionFiles.set(p.histId, S.items.slice()); recordHistory(p.histId, 'sent', { status: 'active', files: S.items.slice(0, 50).map(i => ({ name: i.file.name, size: i.file.size })), count: S.items.length, total: p.total, peer: `Receiver ${p.n}` }); } }
+    if (d.state === 'sending' && !p.active) { p.active = true; p.riderDone = false; bumpActive(1); lint.say('sending', { auto: true, once: 'start:' + (sender?.tid || p.id) }); if (sender) { p.histId = sender.tid; sessionFiles.set(p.histId, S.items.slice()); recordHistory(p.histId, 'sent', { status: 'active', files: S.items.slice(0, 50).map(i => ({ name: i.file.name, size: i.file.size })), count: S.items.length, total: p.total, peer: `Receiver ${p.n}` }); } }
     if (['completed', 'failed', 'cancelled', 'declined'].includes(d.state)) {
       if (p.active) { p.active = false; bumpActive(-1); }
       const hid = p.histId || sender?.tid;
@@ -357,6 +391,7 @@ function onSenderEvent(d) {
       if (d.state === 'completed') { p.bytes = p.total; if (![...S.peers.values()].some(x => x.state !== 'completed')) $('#sendMore').hidden = false; }
       else $('#sendMore').hidden = false;
     }
+    syncSendWarn();
   }
   paintPeer(p);
 }
@@ -373,25 +408,31 @@ function paintPeer(p, light = false) {
   const live = ['offered', 'sending', 'paused'].includes(p.state);
   const eta = p.state === 'sending' && p.speed > 1000 ? ` · ${fmtDuration((p.total - p.bytes) / p.speed)} left` : '';
   const showBar = ['sending', 'paused', 'completed', 'failed', 'cancelled'].includes(p.state) && p.total > 0 || p.bytes > 0;
-  p.node.replaceChildren(
+  const lane = p.state === 'sending' || p.state === 'paused' || (p.state === 'completed' && !!p.riderShown); // reserved row for Lint above the bar
+  const riderOn = lane && !p.riderDone; // after Lint has flown away once he is not drawn again (the lane stays, so nothing shifts)
+  p.node.replaceChildren(...[ // (nulls filtered: replaceChildren would print them as the text "null")
     h('div', { class: 'head' }, h('b', {}, h('span', { class: 'dot ' + (p.conn === 'connected' ? 'on' : p.conn === 'failed' ? 'bad' : 'warn') }), `Receiver ${p.n}`),
       h('div', { class: 'row' },
         live ? h('button', { class: 'btn sm ghost', type: 'button', onclick: () => S.room?.cancelPeer(p.id) }, 'Cancel') : null,
-        terminal ? h('button', { class: 'btn sm', type: 'button', onclick: () => { p.state = 'idle'; p.bytes = 0; p.files = []; p.err = ''; S.room?.retryPeer(p.id); paintPeer(p); } }, icon('refresh'), 'Retry') : null,
+        terminal ? h('button', { class: 'btn sm', type: 'button', onclick: () => { p.state = 'idle'; p.bytes = 0; p.files = []; p.err = ''; p.riderShown = p.riderDone = false; S.room?.retryPeer(p.id); paintPeer(p); } }, icon('refresh'), 'Retry') : null,
         h('button', { class: 'btn sm ghost', type: 'button', 'aria-label': `Remove receiver ${p.n}`, onclick: () => S.room?.kick(p.id) }, icon('x')))),
     h('div', { class: 'st ' + kind, text: stTxt + (p.err && terminal ? ` — ${p.err}` : '') }),
-    showBar ? h('div', {}, h('div', { class: 'bar ' + kind }, h('i', { style: null })), h('div', { class: 'progress-head muted small' }, h('span', { class: 'pl', text: `${fmtBytes(p.bytes)} of ${fmtBytes(p.total)}${eta}` }), h('span', { class: 'pr', text: p.state === 'sending' && p.speed ? fmtBytes(p.speed) + '/s' : Math.round(pct) + '%' }))) : null,
+    showBar ? h('div', {}, h('div', { class: 'bar-track' + (lane ? ' has-rider' : '') }, riderOn ? makeRider() : null, h('div', { class: 'bar ' + kind }, h('i', { style: null }))), h('div', { class: 'progress-head muted small' }, h('span', { class: 'pl', text: `${fmtBytes(p.bytes)} of ${fmtBytes(p.total)}${eta}` }), h('span', { class: 'pr', text: p.state === 'sending' && p.speed ? fmtBytes(p.speed) + '/s' : Math.round(pct) + '%' }))) : null,
     S.items.length > 1 && (p.state === 'sending' || p.state === 'paused' || p.state === 'completed') ? h('ul', { class: 'files' }, S.items.slice(0, 50).map((it, i) => {
       const fb = p.state === 'completed' ? it.file.size : (p.files[i] || 0);
       const row = h('li', { class: 'item' + (fb >= it.file.size ? ' done' : '') }, h('span', { class: 'ic-box' }, icon(fb >= it.file.size ? 'check' : 'file')),
         h('div', { class: 'info' }, h('div', { class: 'nm', text: it.path || it.file.name }), h('div', { class: 'meta', text: `${fmtBytes(fb)} / ${fmtBytes(it.file.size)}` }), h('div', { class: 'mini' }, h('i'))));
       row.querySelector('.mini i').style.width = (it.file.size ? Math.min(100, fb / it.file.size * 100) : 100) + '%'; return row;
-    })) : null);
+    })) : null].filter(Boolean));
   paintPeerProgress(p);
 }
 function paintPeerProgress(p) {
   const pct = p.total ? Math.min(100, p.bytes / p.total * 100) : (p.state === 'completed' ? 100 : 0);
   const bar = p.node.querySelector('.bar i'); if (bar) bar.style.width = pct + '%';
+  if (p.state === 'sending' || p.state === 'paused') p.riderShown = true;
+  const track = p.node.querySelector('.bar-track');
+  setRider(track, pct, p.state === 'completed' ? 'fin' : p.state === 'paused' ? 'idle' : 'run');
+  if (p.state === 'completed' && track?.querySelector('.rider')) p.riderDone = true;
   const eta = p.state === 'sending' && p.speed > 1000 ? ` · ${fmtDuration((p.total - p.bytes) / p.speed)} left` : '';
   const l = p.node.querySelector('.pl'), r = p.node.querySelector('.pr');
   if (l) l.textContent = `${fmtBytes(p.bytes)} of ${fmtBytes(p.total)}${eta}`;
@@ -439,7 +480,7 @@ async function connectRoom(code) {
   R.code = code; R.files = []; R.blobs.clear(); R.savedAny = false; R.rate = new Rate();
   $('#recvConnect').hidden = true; $('#recvSession').hidden = false;
   for (const id of ['offer', 'recvProgress', 'recvSaveAll', 'recvRetry', 'recvDone', 'recvError']) $('#' + id).hidden = true;
-  $('#recvFiles').replaceChildren(); $('#recvCancel').hidden = false;
+  $('#recvFiles').replaceChildren(); $('#recvCancel').hidden = false; rider('reset'); R.riderShown = false;
   setRecvStatus('Connecting…', 'warn');
   R.room = new ReceiverRoom({ code, ice: CONFIG.iceServers, restore: receiverStore.get(code), onEvent: onRecvEvent });
   R.room.start();
@@ -448,6 +489,7 @@ function setRecvStatus(text, kind = '') { $('#recvStatus').textContent = text; c
 function closeRecvRoom(leave = true) {
   if (R.room) { R.room.close(leave); R.room = null; }
   if (R.active) { R.active = false; bumpActive(-1); }
+  syncRecvWarn();
 }
 function onRecvEvent(type, d) {
   const room = R.room; if (!room) return;
@@ -463,6 +505,7 @@ function onRecvEvent(type, d) {
     if (d.fatal || ['ROOM_NOT_FOUND', 'ROOM_FULL', 'EXPIRED', 'ROOM_CLOSED', 'KICKED'].includes(d.code)) { receiverStore.clear(R.code); $('#recvRetry').hidden = d.code === 'ROOM_FULL' ? false : true; $('#recvCancel').hidden = true; $('#recvDone').hidden = false; if (R.active) { R.active = false; bumpActive(-1); } }
   }
   else if (type === 'rx') onRx(d);
+  syncRecvWarn();
 }
 function onRx(d) {
   const rx = R.room.rx;
@@ -478,7 +521,8 @@ function onRx(d) {
     if (st === 'receiving') {
       $('#offer').hidden = true; $('#recvProgress').hidden = false; $('#recvError').hidden = true; $('#recvRetry').hidden = true; setRecvStatus('Receiving files…', 'ok');
       if (!R.active) { R.active = true; bumpActive(1); }
-    } else if (st === 'paused') { setRecvStatus('Connection lost — resuming automatically from the last verified data…', 'warn'); }
+      rider('run');
+    } else if (st === 'paused') { setRecvStatus('Connection lost — resuming automatically from the last verified data…', 'warn'); rider('idle'); }
     else if (['completed', 'failed', 'cancelled'].includes(st)) {
       if (R.active) { R.active = false; bumpActive(-1); }
       if (R.histId) recordHistory(R.histId, 'received', { status: st === 'completed' ? 'completed' : st === 'failed' ? 'failed' : 'cancelled', error: d.error || '', ts: Date.now() });
@@ -490,7 +534,7 @@ function onRx(d) {
         receiverStore.clear(R.code); $('#recvSaveAll').hidden = !R.blobs.size;
       } else {
         $('#recvError').hidden = false; $('#recvError').textContent = d.error || (st === 'cancelled' ? 'The transfer was cancelled.' : 'The transfer failed.');
-        setRecvStatus(st === 'failed' ? 'Transfer failed' : 'Transfer cancelled', 'bad'); if (st === 'failed') lintTrouble('lost'); $('#recvRetry').hidden = false; $('#recvCancel').hidden = true;
+        setRecvStatus(st === 'failed' ? 'Transfer failed' : 'Transfer cancelled', 'bad'); if (st === 'failed') lintTrouble('lost'); $('#recvRetry').hidden = false; $('#recvCancel').hidden = true; rider('fin');
       }
     }
   } else if (d.ev === 'progress') {
@@ -506,7 +550,16 @@ function onRx(d) {
     if (d.blob && R.files.length === 1) saveBlob(d.blob, d.meta.name);
   }
 }
-function setBar(frac, ok = false) { const b = $('#recvBar'); b.style.width = Math.round(frac * 1000) / 10 + '%'; b.parentElement.className = 'bar' + (ok ? ' ok' : ''); if (ok) $('#recvPct').textContent = '100%'; }
+function setBar(frac, ok = false) { const b = $('#recvBar'); b.style.width = Math.round(frac * 1000) / 10 + '%'; b.parentElement.className = 'bar' + (ok ? ' ok' : ''); if (ok) $('#recvPct').textContent = '100%'; rider(ok ? 'fin' : 'run', frac * 100); }
+// Receiver-side Lint: created once per transfer, flies along #recvBar, flutters away on completion / cancel / failure.
+function rider(mode, pct) {
+  const track = $('#recvTrack'); if (!track) return;
+  if (mode === 'reset') { track.querySelector('.rider')?.remove(); track.classList.remove('has-rider'); return; }
+  const old = track.querySelector('.rider'); if (old && mode !== 'fin' && (old.classList.contains('fin') || old.classList.contains('gone'))) old.remove(); // a retry brings Lint back
+  if (!track.querySelector('.rider')) { if (mode === 'fin' && !R.riderShown) return; track.classList.add('has-rider'); track.prepend(makeRider()); }
+  R.riderShown = true; setRider(track, pct ?? (parseFloat($('#recvBar').style.width) || 0), mode);
+}
+const syncRecvWarn = () => { $('#recvKeepOpen').hidden = !R.active; };
 function saveBlob(blob, name) {
   const url = URL.createObjectURL(blob); const a = h('a', { href: url, download: safeName(name) }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 120000);
 }
@@ -557,7 +610,7 @@ $('#recvRetry').onclick = () => {
   if (R.room && !R.room.closed) { R.room.sig.kick(); setTimeout(() => R.room?.resync(), 600); $('#recvCancel').hidden = false; $('#recvRetry').hidden = true; }
   else if (R.code) connectRoom(R.code);
 };
-function resetReceive() { closeRecvRoom(true); R.files = []; R.blobs.clear(); $('#recvSession').hidden = true; $('#recvConnect').hidden = false; $('#joinInput').value = ''; if (location.hash) history_.replaceState(history_.state || {}, '', '/receive'); }
+function resetReceive() { closeRecvRoom(true); rider('reset'); R.riderShown = false; R.files = []; R.blobs.clear(); $('#recvSession').hidden = true; $('#recvConnect').hidden = false; $('#joinInput').value = ''; if (location.hash) history_.replaceState(history_.state || {}, '', '/receive'); }
 
 // ═════════════════════════════ SAVED DEVICES ═════════════════════════════
 let idNote = '', identity = null, presence = null, presenceOnline = new Set(), presenceTimer = null;
