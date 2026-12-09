@@ -29,19 +29,33 @@ async function copyText(text, input) {
     toast(ok ? 'Copied to clipboard' : 'Press and hold to copy', ok ? 'ok' : '');
   } catch { toast('Copy not available — select the text manually'); }
 }
-/** Modal helper. actions: [{label, value, primary, danger}] → resolves with the chosen value (or null). */
-function dialog({ title, body, actions }) {
-  const dlg = $('#dlg'); $('#dlgTitle').textContent = title;
-  const b = $('#dlgBody'); b.replaceChildren(...[].concat(body || []).filter(Boolean).map(x => x.nodeType ? x : h('p', { class: 'muted', text: x })));
-  const a = $('#dlgActions'); a.replaceChildren();
+/** Modal helper. actions: [{label, value, primary, danger}] → resolves with the chosen value (or null).
+ *  Dialogs are queued so a second call can never hit showModal() on an already-open <dialog>
+ *  (which throws and used to leave the first promise, and the whole request queue, hanging). */
+let dlgChain = Promise.resolve();
+function dialog(opts) {
+  const run = () => showDialog(opts).catch(() => { closeDialog(); return null; });
+  const p = dlgChain.then(run, run);
+  dlgChain = p.then(() => {}, () => {});
+  return p;
+}
+function showDialog({ title, body, actions }) {
+  const dlg = $('#dlg');
   return new Promise(resolve => {
-    const done = v => { dlg.close(); resolve(v); };
-    for (const act of actions) a.append(h('button', { type: 'button', class: 'btn' + (act.primary ? ' primary' : '') + (act.danger ? ' danger' : '') + (act.ghost ? ' ghost' : ''), text: act.label, onclick: () => done(typeof act.value === 'function' ? act.value() : act.value) }));
-    dlg.onclose = () => resolve(null); dlg.onkeydown = null;
-    dlg.showModal();
+    let settled = false;
+    const finish = v => { if (settled) return; settled = true; dlg.onclose = null; dlg.oncancel = null; if (dlg.open) dlg.close(); resolve(v); };
+    $('#dlgTitle').textContent = title;
+    $('#dlgBody').replaceChildren(...[].concat(body || []).filter(Boolean).map(x => x.nodeType ? x : h('p', { class: 'muted', text: x })));
+    const a = $('#dlgActions'); a.replaceChildren();
+    for (const act of actions) a.append(h('button', { type: 'button', class: 'btn' + (act.primary ? ' primary' : '') + (act.danger ? ' danger' : '') + (act.ghost ? ' ghost' : ''), text: act.label, onclick: () => finish(typeof act.value === 'function' ? act.value() : act.value) }));
+    dlg.onclose = () => finish(null); dlg.oncancel = () => finish(null);
+    if (dlg.open) dlg.close();
+    try { dlg.showModal(); } catch { finish(null); }
   });
 }
 function closeDialog() { const d = $('#dlg'); if (d.open) d.close(); }
+// Backdrop tap closes the dialog (so it can never trap the page).
+$('#dlg').addEventListener('click', e => { if (e.target === e.currentTarget) closeDialog(); });
 function showQr(title, url, caption) {
   let img;
   try { const q = window.qrcode(0, 'M'); q.addData(url); q.make(); img = h('img', { alt: 'QR code', src: q.createDataURL(8, 2), width: 260, height: 260 }); }
@@ -51,7 +65,12 @@ function showQr(title, url, caption) {
 
 // ───────── config / environment ─────────
 let CONFIG = { iceServers: [{ urls: ['stun:stun.l.google.com:19302'] }], roomTtlOptions: [3600], defaultRoomTtl: 3600, maxReceivers: 5 };
-const configReady = fetch('/api/config', { cache: 'no-store' }).then(r => r.ok ? r.json() : Promise.reject()).then(c => { CONFIG = { ...CONFIG, ...c }; }).catch(() => {});
+const configReady = (() => {
+  // Bounded: a stalled request must never leave Send (or Create link) waiting forever.
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = setTimeout(() => ctl?.abort(), 6000);
+  return fetch('/api/config', { cache: 'no-store', signal: ctl?.signal }).then(r => r.ok ? r.json() : Promise.reject()).then(c => { CONFIG = { ...CONFIG, ...c }; }).catch(() => {}).finally(() => clearTimeout(timer));
+})();
 const ttlLabel = s => s < 3600 ? `${s / 60} minutes` : s === 3600 ? '1 hour' : `${s / 3600} hours`;
 
 let wakeLock = null;
@@ -79,11 +98,11 @@ function go(path, { replace = false } = {}) {
   render();
 }
 const history_ = window.history;
-window.addEventListener('popstate', render);
+window.addEventListener('popstate', () => { closeMenu(true); closeDialog(); render(); });
 document.addEventListener('click', e => {
   const a = e.target.closest('a[data-nav]');
   if (!a || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
-  e.preventDefault(); closeMenu(); go(a.getAttribute('data-nav'));
+  e.preventDefault(); closeMenu(true); go(a.getAttribute('data-nav'));
 });
 function render() {
   let p = routeNorm();
@@ -93,15 +112,37 @@ function render() {
   for (const a of $$('.nav-item')) a.classList.toggle('on', a.dataset.nav === p);
   document.title = p === '/' ? 'Lintair — Share files securely' : `${({ '/send': 'Send', '/receive': 'Receive', '/devices': 'Saved Devices', '/history': 'Transfer History', '/privacy': 'Privacy Policy', '/help': 'Help & Support', '/about': 'About', '/404': 'Not found' })[p]} · Lintair`;
   window.scrollTo(0, 0);
-  if (p === '/receive') onEnterReceive();
-  if (p === '/devices') onEnterDevices();
-  if (p === '/history') renderHistory();
-  if (p === '/send') onEnterSend();
+  // One failing page hook must never leave the app half-rendered or unresponsive.
+  try {
+    if (p === '/receive') onEnterReceive();
+    if (p === '/devices') onEnterDevices();
+    if (p === '/history') renderHistory();
+    if (p === '/send') onEnterSend().catch(() => {});
+  } catch (err) { console.error(err); }
 }
-function openMenu() { $('#drawer').classList.add('on'); $('#drawer').removeAttribute('inert'); $('#drawer').setAttribute('aria-hidden', 'false'); $('#scrim').hidden = false; requestAnimationFrame(() => $('#scrim').classList.add('on')); $('#menuOpen').setAttribute('aria-expanded', 'true'); $('#menuClose').focus(); }
-function closeMenu() { $('#drawer').classList.remove('on'); $('#drawer').setAttribute('inert', ''); $('#drawer').setAttribute('aria-hidden', 'true'); $('#scrim').classList.remove('on'); setTimeout(() => { if (!$('#scrim').classList.contains('on')) $('#scrim').hidden = true; }, 220); $('#menuOpen').setAttribute('aria-expanded', 'false'); }
-$('#menuOpen').onclick = openMenu; $('#menuClose').onclick = closeMenu; $('#scrim').onclick = closeMenu;
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+let menuOpen = false, menuTimer = null;
+function openMenu() {
+  if (menuOpen) return; menuOpen = true; clearTimeout(menuTimer);
+  const scrim = $('#scrim'), drawer = $('#drawer');
+  scrim.hidden = false; drawer.removeAttribute('inert'); drawer.setAttribute('aria-hidden', 'false');
+  void scrim.offsetWidth; // commit the un-hidden state so the fade runs, no rAF race with closeMenu()
+  scrim.classList.add('on'); drawer.classList.add('on');
+  $('#menuOpen').setAttribute('aria-expanded', 'true'); $('#menuClose').focus({ preventScroll: true });
+}
+function closeMenu(immediate = false) {
+  clearTimeout(menuTimer);
+  const scrim = $('#scrim'), drawer = $('#drawer');
+  const wasOpen = menuOpen; menuOpen = false;
+  drawer.classList.remove('on'); drawer.setAttribute('inert', ''); drawer.setAttribute('aria-hidden', 'true'); scrim.classList.remove('on');
+  $('#menuOpen').setAttribute('aria-expanded', 'false');
+  // The scrim covers the whole screen, so it must be removed even if transitionend never fires.
+  if (immediate || !wasOpen) scrim.hidden = true; else menuTimer = setTimeout(() => { if (!menuOpen) scrim.hidden = true; }, 240);
+  if (wasOpen && document.activeElement && drawer.contains(document.activeElement)) $('#menuOpen').focus({ preventScroll: true });
+}
+$('#menuOpen').onclick = openMenu; $('#menuClose').onclick = () => closeMenu(); $('#scrim').onclick = () => closeMenu();
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && menuOpen) closeMenu(); });
+// Safety net: returning to the page (bfcache restore, app switch) must never leave the scrim up.
+window.addEventListener('pageshow', () => { if (!menuOpen) { $('#scrim').hidden = true; $('#scrim').classList.remove('on'); } });
 
 // ───────── history helper ─────────
 function recordHistory(id, dir, patch) {
@@ -187,7 +228,8 @@ $('#newLinkBtn').onclick = () => { roomStore.clear(); S.resume = null; updateRes
 $('#createBtn').onclick = async () => {
   if (!S.items.length) return;
   $('#createBtn').disabled = true; $('#sendError').hidden = true; await configReady;
-  startRoom(S.resume);
+  try { startRoom(S.resume); }
+  catch (e) { $('#createBtn').disabled = !S.items.length; $('#sendError').hidden = false; $('#sendError').className = 'error'; $('#sendError').textContent = 'Could not start sharing: ' + (e.message || e); }
 };
 function startRoom(resume) {
   closeSendRoom(false);
@@ -489,9 +531,9 @@ async function initIdentity() {
   $('#idNote').textContent = identity.persistent ? 'Your ID is tied to a private key stored in this browser. Clearing site data creates a new ID.' : 'Storage is blocked in this browser mode, so your ID will change when you reload.';
   const s = settings.get();
   presence = new Presence(identity, {
-    onState: st => { const p = $('#presencePill'); p.textContent = { online: s.discoverable && settings.get().discoverable ? 'Online' : 'Online (hidden)', connecting: 'Connecting…', offline: 'Offline' }[st]; p.className = 'pill ' + (st === 'online' ? 'ok' : st === 'connecting' ? 'warn' : ''); if (st !== 'online') { presenceOnline = new Set(); paintDevices(); renderInvites(); } },
+    onState: st => { const p = $('#presencePill'); p.textContent = { online: s.discoverable && settings.get().discoverable ? 'Online' : 'Online (hidden)', connecting: 'Connecting…', offline: 'Offline' }[st]; p.className = 'pill ' + (st === 'online' ? 'ok' : st === 'connecting' ? 'warn' : ''); if (st !== 'online' && presenceOnline.size) { presenceOnline = new Set(); paintDevices(); renderInvites(); } },
     onReady: () => queryPresence(),
-    onStatus: set => { presenceOnline = set; paintDevices(); renderInvites(); },
+    onStatus: set => { const same = set.size === presenceOnline.size && [...set].every(x => presenceOnline.has(x)); presenceOnline = set; if (!same) { paintDevices(); renderInvites(); } },
     onRequest: onDeviceRequest, onRequestClosed: id => { const i = reqQueue.findIndex(r => r.reqId === id); if (i >= 0) reqQueue.splice(i, 1); if (pendingReq && pendingReq.reqId === id) closeDialog(); },
     onResult: m => { const r = S.requests.get(m.reqId); if (r) { r.status = m.status; renderInvites(); if (m.status === 'declined') toast('The device declined your request'); if (m.status === 'offline') toast('That device is offline', 'bad'); if (m.status === 'error') toast(m.message || 'Request failed', 'bad'); } }
   });
@@ -557,7 +599,7 @@ async function nextRequest() {
   const who = saved ? saved.name : (cleanLabel(m.fromName) || 'Unknown device');
   const body = [h('p', {}, h('b', { text: who }), ' wants to send you files.'), h('p', { class: 'muted small mono', text: m.from }),
     saved ? null : h('p', { class: 'muted small', text: 'This device isn’t in your saved list and the name is chosen by the sender. Only accept if you expect it.' })];
-  const timer = setTimeout(closeDialog, Math.max(1000, m.expiresAt - Date.now()));
+  const timer = setTimeout(() => { if (pendingReq === m) closeDialog(); }, Math.max(1000, m.expiresAt - Date.now()));
   const v = await dialog({ title: 'Incoming transfer request', body, actions: [{ label: 'Decline', value: false, ghost: true }, { label: 'Accept', value: true, primary: true }] });
   clearTimeout(timer); pendingReq = null;
   if (v === true) { presence.respond(m.reqId, true); go('/receive'); $('#joinInput').value = m.room; connectRoom(m.room); }
