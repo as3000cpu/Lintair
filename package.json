@@ -1,10 +1,14 @@
 {
-  "name": "droplink-p2p",
-  "version": "0.1.0",
+  "name": "lintair",
+  "version": "1.0.0",
   "private": true,
-  "description": "Peer-to-peer file sharing prototype",
+  "description": "Lintair — free peer-to-peer file sharing (WebRTC) with a small Node.js signalling server",
+  "main": "server.js",
+  "engines": { "node": ">=18" },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node tests/unit.test.js && node tests/server.test.js",
+    "test:e2e": "node tests/e2e.test.js"
   },
   "dependencies": {
     "ws": "^8.18.0"

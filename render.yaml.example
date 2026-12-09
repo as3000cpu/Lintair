@@ -1,0 +1,18 @@
+# OPTIONAL. Your existing Render web service (Build: npm install, Start: npm start) keeps working unchanged.
+# Rename to render.yaml only if you want to manage the service as a Blueprint.
+services:
+  - type: web
+    name: lintair
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      # Optional TURN relay for restrictive networks (see README):
+      # - key: TURN_URLS
+      #   value: turn:turn.example.com:3478,turns:turn.example.com:5349
+      # - key: TURN_SECRET
+      #   sync: false
