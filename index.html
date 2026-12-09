@@ -3,12 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#08080b">
+<meta name="theme-color" content="#f6f5f2">
 <meta name="description" content="Lintair — free, private, peer-to-peer file sharing. No accounts, no cloud storage.">
 <title>Lintair — Share files securely</title>
 <link rel="icon" type="image/png" href="/assets/favicon-32.png">
 <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<script src="/assets/js/theme.js"></script>
 <link rel="stylesheet" href="/assets/css/app.css">
+<link rel="stylesheet" href="/assets/css/lint.css">
 </head>
 <body>
 <svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
@@ -36,6 +38,9 @@
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-4-4L4 16z"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></symbol>
+    <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
   </defs>
 </svg>
@@ -43,7 +48,10 @@
 <div class="app" id="app">
   <header class="top">
     <a class="brand" href="/" data-nav="/" aria-label="Lintair home"><img src="/assets/lintair-logo-128.png" width="36" height="36" alt=""><span>lintair</span></a>
-    <button class="icon-btn" id="menuOpen" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="drawer"><svg class="ic"><use href="#i-menu"/></svg></button>
+    <div class="top-actions">
+      <button class="icon-btn theme-btn" id="themeToggle" type="button" aria-label="Switch to dark theme" aria-pressed="false"><svg class="ic i-sun"><use href="#i-sun"/></svg><svg class="ic i-moon"><use href="#i-moon"/></svg></button>
+      <button class="icon-btn" id="menuOpen" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="drawer"><svg class="ic"><use href="#i-menu"/></svg></button>
+    </div>
   </header>
 
   <div class="scrim" id="scrim" hidden></div>
@@ -55,6 +63,7 @@
     <a class="nav-item" href="/privacy" data-nav="/privacy"><svg class="ic"><use href="#i-shield"/></svg>Privacy Policy</a>
     <a class="nav-item" href="/help" data-nav="/help"><svg class="ic"><use href="#i-help"/></svg>Help &amp; Support</a>
     <a class="nav-item" href="/about" data-nav="/about"><svg class="ic"><use href="#i-info"/></svg>About Lintair</a>
+    <label class="switch drawer-switch"><input type="checkbox" id="lintToggle" checked><span>Show Lint, the bird</span></label>
     <p class="drawer-foot">Free · No accounts · Peer-to-peer</p>
   </nav>
 
@@ -75,6 +84,7 @@
 
     <!-- SEND -->
     <section class="view" id="view-send" data-view="/send" hidden>
+      <button class="back" type="button" data-back><svg class="ic"><use href="#i-back"/></svg>Back</button>
       <div class="page-head"><h1>Send files</h1><p>Choose what to share, then create a private link.</p></div>
 
       <div class="card" id="sendPick">
@@ -122,7 +132,7 @@
         </div>
 
         <div class="card">
-          <div class="card-title"><h2>Receivers</h2><span class="muted small" id="overallText"></span></div>
+          <div class="card-title"><h2>Receivers</h2></div>
           <p class="muted" id="noPeers">Waiting for a device to join. Keep this page open.</p>
           <ul class="peers" id="peerList"></ul>
           <div class="row wrap actions">
@@ -135,6 +145,7 @@
 
     <!-- RECEIVE -->
     <section class="view" id="view-receive" data-view="/receive" hidden>
+      <button class="back" type="button" data-back><svg class="ic"><use href="#i-back"/></svg>Back</button>
       <div class="page-head"><h1>Receive files</h1><p>Paste the link you were sent, or type the room code.</p></div>
       <div class="card" id="recvConnect">
         <label class="field"><span>Sharing link or room code</span>
@@ -174,25 +185,24 @@
 
     <!-- SAVED DEVICES -->
     <section class="view" id="view-devices" data-view="/devices" hidden>
+      <button class="back" type="button" data-back><svg class="ic"><use href="#i-back"/></svg>Back</button>
       <div class="page-head"><h1>Saved Devices</h1><p>Your devices and people you share with often. Stored only in this browser.</p></div>
       <div class="card">
-        <div class="card-title"><h2>This device</h2><span class="pill" id="presencePill">Offline</span></div>
+        <div class="card-title"><h2>This device</h2><div class="row"><span class="pill" id="presencePill">Offline</span><button class="icon-btn sm" id="idInfo" type="button" aria-label="About your Lintair ID and private key"><svg class="ic"><use href="#i-info"/></svg></button></div></div>
         <label class="field"><span>Device name</span><input id="myName" maxlength="40" placeholder="e.g. Anna's phone" autocomplete="off"></label>
         <div class="copyrow code"><div><span class="muted small">Your Lintair ID</span><output id="myId" class="mono">…</output></div>
           <button class="btn ghost" id="copyMyId" type="button"><svg class="ic"><use href="#i-copy"/></svg><span>Copy</span></button></div>
         <div class="row wrap actions"><button class="btn" id="myQr" type="button"><svg class="ic"><use href="#i-qr"/></svg>Show my QR code</button></div>
         <label class="switch"><input type="checkbox" id="optDiscoverable"><span><b>Show as online to saved devices</b><small>Lets people who have your ID see you're online and send you a request.</small></span></label>
         <label class="switch"><input type="checkbox" id="optOnlySaved"><span><b>Only accept requests from my saved devices</b><small>Requests from anyone else are ignored.</small></span></label>
-        <p class="muted small" id="idNote"></p>
       </div>
       <div class="card">
-        <div class="card-title"><h2>Add a device</h2></div>
+        <div class="card-title"><h2>Add a device</h2><button class="icon-btn sm" id="addTip" type="button" aria-label="Tip: how to add a device quickly"><svg class="ic"><use href="#i-bulb"/></svg></button></div>
         <form id="addForm" class="stack" autocomplete="off">
           <label class="field"><span>Their Lintair ID</span><input id="addId" placeholder="LT-XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false" required></label>
           <label class="field"><span>Name</span><input id="addName" maxlength="40" placeholder="e.g. Work laptop" required></label>
           <button class="btn primary" type="submit"><svg class="ic"><use href="#i-plus"/></svg>Save device</button>
         </form>
-        <p class="muted small">Tip: ask them to show their QR code and scan it with your camera app — it opens this page with their ID filled in.</p>
         <p class="error" id="addError" role="alert" hidden></p>
       </div>
       <div class="card">
@@ -203,6 +213,7 @@
 
     <!-- HISTORY -->
     <section class="view" id="view-history" data-view="/history" hidden>
+      <button class="back" type="button" data-back><svg class="ic"><use href="#i-back"/></svg>Back</button>
       <div class="page-head"><h1>Transfer History</h1><p>Kept only on this device. Never uploaded.</p></div>
       <div class="card">
         <div class="tabs" role="tablist" aria-label="Filter history"><button role="tab" class="tab on" data-f="all">All</button><button role="tab" class="tab" data-f="sent">Sent</button><button role="tab" class="tab" data-f="received">Received</button></div>
@@ -213,6 +224,7 @@
 
     <!-- PRIVACY -->
     <section class="view prose" id="view-privacy" data-view="/privacy" hidden>
+      <button class="back" type="button" data-back><svg class="ic"><use href="#i-back"/></svg>Back</button>
       <div class="page-head"><h1>Privacy Policy</h1><p>Plain-language summary of what Lintair does with your data.</p></div>
       <div class="card">
         <h2>Your files</h2>
@@ -238,6 +250,7 @@
 
     <!-- HELP -->
     <section class="view prose" id="view-help" data-view="/help" hidden>
+      <button class="back" type="button" data-back><svg class="ic"><use href="#i-back"/></svg>Back</button>
       <div class="page-head"><h1>Help &amp; Support</h1><p>Quick answers to common questions.</p></div>
       <div class="card">
         <details open><summary>How do I send a file?</summary><p>Open <b>Send</b>, choose files, press <b>Create sharing link</b>, then share the link, QR code or room code. Keep the page open until the other device has finished.</p></details>
@@ -255,6 +268,7 @@
 
     <!-- ABOUT -->
     <section class="view prose" id="view-about" data-view="/about" hidden>
+      <button class="back" type="button" data-back><svg class="ic"><use href="#i-back"/></svg>Back</button>
       <div class="page-head"><h1>About Lintair</h1><p>Free, private, peer-to-peer file sharing.</p></div>
       <div class="card">
         <p>Lintair sends files directly between browsers using WebRTC. There's nothing to install, no account, and no cloud storage of your files.</p>
@@ -268,7 +282,8 @@
     </section>
 
     <section class="view" id="view-404" data-view="/404" hidden>
-      <div class="page-head"><h1>Page not found</h1><p><a href="/" data-nav="/">Back to home</a></p></div>
+      <button class="back" type="button" data-back><svg class="ic"><use href="#i-back"/></svg>Back</button>
+      <div class="page-head"><h1>Page not found</h1><p><a href="/" data-nav="/">Go to the home page</a></p></div>
     </section>
   </main>
   <footer class="foot">Lintair · Direct file sharing</footer>
