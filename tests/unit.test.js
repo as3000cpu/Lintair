@@ -134,6 +134,49 @@ async function t(name, fn) { try { await fn(); passed++; console.log('  ok  ' + 
     await wait(() => st && st.state === 'failed');
   });
 
+  // ── iOS video guidance: read-only MP4/MOV header probe (never modifies files) ──
+  await t('videoinfo: reads size, frames and exact video bytes from an MP4; moov after a large mdat and 64-bit boxes work', async () => {
+    const V = await imp('videoinfo.js');
+    const be32 = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n >>> 0); return b; };
+    const box = (type, ...kids) => { const body = Buffer.concat(kids); return Buffer.concat([be32(body.length + 8), Buffer.from(type), body]); };
+    const stsz = sizes => box('stsz', Buffer.concat([be32(0), be32(0), be32(sizes.length), ...sizes.map(be32)]));
+    const mdhd = (scale, dur) => box('mdhd', Buffer.concat([be32(0), be32(0), be32(0), be32(scale), be32(dur), be32(0)]));
+    const tkhd = (w, h) => box('tkhd', Buffer.concat([be32(0), Buffer.alloc(72 - 8 - 8 + 0), be32(w << 16), be32(h << 16)]));
+    const trak = (w, h, scale, dur, sizes) => box('trak', tkhd(w, h), box('mdia', mdhd(scale, dur), box('minf', box('stbl', stsz(sizes)))));
+    const frames = Array.from({ length: 300 }, () => 12000);       // 300 frames, 12000 B each = 3.6 MB of video, 10 s @ 30 fps
+    const moov = box('moov', box('mvhd', Buffer.alloc(100)), trak(0, 0, 44100, 441000, [100, 100]) /* audio-like: no picture size */, trak(1920, 1080, 30000, 300000, frames));
+    const mp4 = n => new File([Buffer.concat([box('ftyp', Buffer.from('isom0000')), n])], 'a.mp4', { type: 'video/mp4' });
+    const info = await V.probeVideo(mp4(Buffer.concat([box('mdat', Buffer.alloc(3_600_000)), moov])));
+    assert.strictEqual(info.width, 1920); assert.strictEqual(info.height, 1080); assert.strictEqual(info.frames, 300);
+    assert.strictEqual(info.videoBytes, 3_600_000); assert(Math.abs(info.seconds - 10) < 1e-9 && Math.abs(info.fps - 30) < 1e-9);
+    assert(Math.abs(info.bpp - 3_600_000 * 8 / (1920 * 1080 * 300)) < 1e-12);
+    // 64-bit "largesize" mdat header before the moov
+    const big = Buffer.concat([be32(1), Buffer.from('mdat'), (() => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(16 + 1000)); return b; })(), Buffer.alloc(1000)]);
+    assert.strictEqual((await V.probeVideo(mp4(Buffer.concat([big, moov])))).frames, 300);
+    // moov first (faststart) works too
+    assert.strictEqual((await V.probeVideo(mp4(Buffer.concat([moov, box('mdat', Buffer.alloc(10))])))).width, 1920);
+  });
+
+  await t('videoinfo: hint only for low data-per-pixel; unreadable / non-MP4 / fragmented files give no hint', async () => {
+    const V = await imp('videoinfo.js');
+    assert.strictEqual(V.looksOptimized({ bpp: 0.02 }), true);
+    assert.strictEqual(V.looksOptimized({ bpp: 0.031 }), false);
+    assert.strictEqual(V.looksOptimized({ bpp: 0.2 }), false);
+    assert.strictEqual(V.looksOptimized(null), false);
+    assert.strictEqual(V.looksOptimized({ bpp: NaN }), false);
+    for (const f of [new File([crypto.randomBytes(5000)], 'x.mp4', { type: 'video/mp4' }), new File([Buffer.alloc(0)], 'e.mov'), new File([crypto.randomBytes(5000)], 'x.webm', { type: 'video/webm' }), new File([Buffer.from('\0\0\0\x10moov\0\0\0\0\0\0\0\0')], 'trunc.mp4')])
+      assert.strictEqual(await V.probeVideo(f), null);
+    assert(V.isMp4Family({ name: 'IMG_1.MOV', type: '' }) && V.isMp4Family({ name: 'x', type: 'video/mp4' }) && !V.isMp4Family({ name: 'x.webm', type: 'video/webm' }) && !V.isMp4Family(null));
+  });
+
+  await t('videoinfo: iOS / iPadOS detection (incl. iPadOS reporting a Mac user agent)', async () => {
+    const V = await imp('videoinfo.js');
+    assert(V.isIOS({ userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)' }) && V.isIOS({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)' }));
+    assert(V.isIOS({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 5 }));
+    assert(!V.isIOS({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 0 }));
+    assert(!V.isIOS({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7)', platform: 'Linux armv81', maxTouchPoints: 5 }));
+  });
+
   console.log(`\n${passed} unit tests passed`);
   setTimeout(() => process.exit(process.exitCode || 0), 50);
 })();
