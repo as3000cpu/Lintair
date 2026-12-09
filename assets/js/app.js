@@ -4,21 +4,25 @@ import { settings, devices, history, roomStore, receiverStore } from './storage.
 import { SenderRoom, ReceiverRoom } from './session.js';
 import { loadIdentity } from './identity.js';
 import { Presence } from './presence.js';
+import { Lint } from './mascot.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const MiB = 1024 * 1024;
 const icon = n => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('class', 'ic'); const u = document.createElementNS('http://www.w3.org/2000/svg', 'use'); u.setAttribute('href', '#i-' + n); s.append(u); return s; };
+const blank = v => v == null || v === 'null' || v === 'undefined' || (typeof v === 'number' && Number.isNaN(v));
+const devName = d => (d && typeof d.name === 'string' && d.name.trim()) || 'Unnamed device';
 function h(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props || {})) {
-    if (v == null || v === false) continue;
+    if (blank(v) || v === false) continue;
     if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'text') e.textContent = v; else e.setAttribute(k, v === true ? '' : v);
   }
-  for (const k of kids.flat()) if (k != null && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
+  for (const k of kids.flat()) if (!blank(k) && k !== false) e.append(k.nodeType ? k : document.createTextNode(String(k)));
   return e;
 }
 function toast(msg, kind = '') {
+  if (blank(msg) || !String(msg).trim()) return;
   const t = h('div', { class: 'toast ' + kind, text: msg }); $('#toasts').append(t); setTimeout(() => t.remove(), 3500);
 }
 async function copyText(text, input) {
@@ -39,11 +43,11 @@ function dialog(opts) {
   dlgChain = p.then(() => {}, () => {});
   return p;
 }
-function showDialog({ title, body, actions }) {
-  const dlg = $('#dlg');
+function showDialog({ title, body, actions, cls }) {
+  const dlg = $('#dlg'); dlg.className = 'dlg' + (cls ? ' ' + cls : '');
   return new Promise(resolve => {
     let settled = false;
-    const finish = v => { if (settled) return; settled = true; dlg.onclose = null; dlg.oncancel = null; if (dlg.open) dlg.close(); resolve(v); };
+    const finish = v => { if (settled) return; settled = true; dlg.onclose = null; dlg.oncancel = null; if (dlg.open) dlg.close(); dlg.className = 'dlg'; resolve(v); };
     $('#dlgTitle').textContent = title;
     $('#dlgBody').replaceChildren(...[].concat(body || []).filter(Boolean).map(x => x.nodeType ? x : h('p', { class: 'muted', text: x })));
     const a = $('#dlgActions'); a.replaceChildren();
@@ -73,6 +77,8 @@ const configReady = (() => {
 })();
 const ttlLabel = s => s < 3600 ? `${s / 60} minutes` : s === 3600 ? '1 hour' : `${s / 3600} hours`;
 
+const lint = new Lint({ enabled: settings.get().lint !== false });
+
 let wakeLock = null;
 async function setWake(on) {
   try {
@@ -94,24 +100,30 @@ const ROUTES = ['/', '/send', '/receive', '/devices', '/history', '/privacy', '/
 const routeNorm = () => location.pathname.replace(/\/+$/, '') || '/';
 function go(path, { replace = false } = {}) {
   const url = new URL(path, location.origin);
-  if (url.pathname + url.search + url.hash !== location.pathname + location.search + location.hash) history_[replace ? 'replaceState' : 'pushState']({}, '', url);
+  if (url.pathname + url.search + url.hash !== location.pathname + location.search + location.hash) {
+    const lt = history_.state?.lt || 0; // in-app depth: lets Back know whether there is an in-app page to return to
+    if (replace) history_.replaceState({ lt }, '', url); else history_.pushState({ lt: lt + 1 }, '', url);
+  }
   render();
 }
 const history_ = window.history;
 window.addEventListener('popstate', () => { closeMenu(true); closeDialog(); render(); });
 document.addEventListener('click', e => {
+  const back = e.target.closest('[data-back]');
+  if (back) { e.preventDefault(); if ((history_.state?.lt || 0) > 0) history_.back(); else go('/', { replace: true }); return; }
   const a = e.target.closest('a[data-nav]');
   if (!a || e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
   e.preventDefault(); closeMenu(true); go(a.getAttribute('data-nav'));
 });
 function render() {
   let p = routeNorm();
-  if (p === '/' && parseRoomInput(location.hash)) { history_.replaceState({}, '', '/receive' + location.hash); p = '/receive'; } // legacy /#CODE links
+  if (p === '/' && parseRoomInput(location.hash)) { history_.replaceState(history_.state || {}, '', '/receive' + location.hash); p = '/receive'; } // legacy /#CODE links
   if (!ROUTES.includes(p)) p = '/404';
   for (const v of $$('.view')) v.hidden = v.dataset.view !== p;
   for (const a of $$('.nav-item')) a.classList.toggle('on', a.dataset.nav === p);
   document.title = p === '/' ? 'Lintair — Share files securely' : `${({ '/send': 'Send', '/receive': 'Receive', '/devices': 'Saved Devices', '/history': 'Transfer History', '/privacy': 'Privacy Policy', '/help': 'Help & Support', '/about': 'About', '/404': 'Not found' })[p]} · Lintair`;
   window.scrollTo(0, 0);
+  lint.setRoute(p);
   // One failing page hook must never leave the app half-rendered or unresponsive.
   try {
     if (p === '/receive') onEnterReceive();
@@ -144,13 +156,32 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && menuOpen) 
 // Safety net: returning to the page (bfcache restore, app switch) must never leave the scrim up.
 window.addEventListener('pageshow', () => { if (!menuOpen) { $('#scrim').hidden = true; $('#scrim').classList.remove('on'); } });
 
+// ───────── theme ─────────
+const themeBtn = $('#themeToggle');
+const currentTheme = () => document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+function paintThemeBtn() { const d = currentTheme() === 'dark'; themeBtn.setAttribute('aria-pressed', String(d)); themeBtn.setAttribute('aria-label', d ? 'Switch to light theme' : 'Switch to dark theme'); }
+function setTheme(t) {
+  const root = document.documentElement;
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) { root.classList.add('theme-anim'); setTimeout(() => root.classList.remove('theme-anim'), 380); }
+  root.setAttribute('data-theme', t);
+  try { localStorage.setItem('lintair.theme', t); } catch { /* storage blocked: applies for this visit only */ }
+  $('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#08080b' : '#f6f5f2');
+  paintThemeBtn();
+}
+themeBtn.onclick = () => setTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+paintThemeBtn();
+const lintToggle = $('#lintToggle'); lintToggle.checked = settings.get().lint !== false;
+lintToggle.onchange = () => { settings.patch({ lint: lintToggle.checked }); lint.setEnabled(lintToggle.checked); };
+let troubleAt = 0; // connection-trouble messages: at most one per 30 s
+const lintTrouble = kind => { if (Date.now() - troubleAt < 30000) return; if (lint.say(kind, { auto: true, urgent: true })) troubleAt = Date.now(); };
+
 // ───────── history helper ─────────
 function recordHistory(id, dir, patch) {
   history.upsert({ id, dir, ts: Date.now(), ...patch });
   if (!$('#view-history').hidden) renderHistory();
 }
 const sessionFiles = new Map(); // history id -> items (only valid until reload)
-const histTitle = e => { const n = e.files?.[0]?.name || 'Transfer'; return e.count > 1 ? `${n} + ${e.count - 1} more` : n; };
+const histTitle = e => { const n = e.files?.[0]?.name || 'Transfer'; return (e.count || 0) > 1 ? `${n} + ${e.count - 1} more` : n; };
 
 // ═════════════════════════════ SEND ═════════════════════════════
 const S = { items: [], room: null, peers: new Map(), order: 0, resume: null, target: null, requests: new Map(), expiryTimer: null, code: null };
@@ -221,7 +252,7 @@ function updateResumeNotice() {
 async function onEnterSend() {
   await configReady; if (!$('#ttlSel').options.length) fillSendOptions();
   if (!S.room) { S.resume = roomStore.get(); updateResumeNotice(); }
-  if (S.target) { const d = devices.find(S.target); if (d) { $('#sendError').hidden = false; $('#sendError').className = 'muted small'; $('#sendError').textContent = `Sending to ${d.name}: choose files and create the link — they'll get a request.`; } }
+  if (S.target) { const d = devices.find(S.target); if (d) { $('#sendError').hidden = false; $('#sendError').className = 'muted small'; $('#sendError').textContent = `Sending to ${devName(d)}: choose files and create the link — they'll get a request.`; } }
   if (S.room) { $('#sendPick').hidden = true; $('#sendShare').hidden = false; renderInvites(); }
 }
 $('#newLinkBtn').onclick = () => { roomStore.clear(); S.resume = null; updateResumeNotice(); };
@@ -282,13 +313,14 @@ function onRoomEvent(type, d) {
   if (type === 'signal') {
     const map = { open: ['Online', 'ok'], connecting: ['Connecting…', 'warn'], closed: ['Reconnecting…', 'warn'], restarting: ['Server restarting…', 'warn'] };
     const [t, k] = map[d.status] || ['…', '']; const pill = $('#sigPill'); pill.textContent = t; pill.className = 'pill ' + k;
+    if ((d.status === 'closed' || d.status === 'restarting') && activeCount > 0) lintTrouble('trouble');
   } else if (type === 'created') {
     roomStore.set({ room: d.room, token: d.token, expiresAt: d.expiresAt, maxReceivers: d.maxReceivers });
     showLink(d.room, d.expiresAt); renderInvites();
     if (S.target) { sendRequestTo(S.target); S.target = null; }
   } else if (type === 'reconnected') {
     S.resume = null; updateResumeNotice(); showLink(room.room, d.expiresAt);
-  } else if (type === 'peer') { const p = peerRow(d.peerId); p.conn = d.state; paintPeer(p); }
+  } else if (type === 'peer') { const p = peerRow(d.peerId); const was = p.conn; p.conn = d.state; paintPeer(p); if (d.state === 'connected' && was !== 'connected') lint.react('happy'); else if (d.state === 'failed') lintTrouble('lost'); }
   else if (type === 'peer-offline') { const p = peerRow(d.peerId); p.conn = 'offline'; paintPeer(p); }
   else if (type === 'peer-left') { const p = S.peers.get(d.peerId); if (p) { if (p.active) { p.active = false; bumpActive(-1); } p.node.remove(); S.peers.delete(d.peerId); updatePeersEmpty(); } }
   else if (type === 'sender') onSenderEvent(d);
@@ -309,16 +341,19 @@ function peerRow(id) {
 }
 function onSenderEvent(d) {
   const p = peerRow(d.peerId);
-  if (d.ev === 'progress') { p.bytes = d.bytes; p.files = d.files; p.speed = p.rate.push(d.bytes); paintPeer(p, true); return; }
+  if (d.ev === 'progress') { p.bytes = d.bytes; p.files = d.files; p.speed = p.rate.push(d.bytes); paintPeer(p, true); if (p.total && d.bytes / p.total >= 0.5 && d.bytes < p.total) lint.say('sending', { auto: true, once: 'mid:' + (p.histId || p.id) }); return; }
   if (d.ev === 'state') {
     p.state = d.state; p.err = d.error || '';
+    if (d.state === 'paused') lintTrouble('trouble');
     const sender = S.room?.peers.get(p.id)?.sender;
-    if (d.state === 'sending' && !p.active) { p.active = true; bumpActive(1); if (sender) { p.histId = sender.tid; sessionFiles.set(p.histId, S.items.slice()); recordHistory(p.histId, 'sent', { status: 'active', files: S.items.slice(0, 50).map(i => ({ name: i.file.name, size: i.file.size })), count: S.items.length, total: p.total, peer: `Receiver ${p.n}` }); } }
+    if (d.state === 'sending' && !p.active) { p.active = true; bumpActive(1); lint.say('sending', { auto: true, once: 'start:' + (sender?.tid || p.id) }); if (sender) { p.histId = sender.tid; sessionFiles.set(p.histId, S.items.slice()); recordHistory(p.histId, 'sent', { status: 'active', files: S.items.slice(0, 50).map(i => ({ name: i.file.name, size: i.file.size })), count: S.items.length, total: p.total, peer: `Receiver ${p.n}` }); } }
     if (['completed', 'failed', 'cancelled', 'declined'].includes(d.state)) {
       if (p.active) { p.active = false; bumpActive(-1); }
       const hid = p.histId || sender?.tid;
       if (hid && (p.histId || d.state !== 'declined')) recordHistory(hid, 'sent', { status: d.state === 'completed' ? 'completed' : d.state === 'failed' ? 'failed' : 'cancelled', error: d.error || '', ts: Date.now() });
       else if (d.state === 'declined' && sender) { sessionFiles.set(sender.tid, S.items.slice()); recordHistory(sender.tid, 'sent', { status: 'cancelled', error: 'Declined by receiver', files: S.items.slice(0, 50).map(i => ({ name: i.file.name, size: i.file.size })), count: S.items.length, total: p.total, peer: `Receiver ${p.n}` }); }
+      if (d.state === 'completed') { lint.deliver(); lint.say('success', { auto: true, urgent: true, once: 'done:' + (hid || p.id) }); }
+      else if (d.state === 'failed') lintTrouble('lost');
       if (d.state === 'completed') { p.bytes = p.total; if (![...S.peers.values()].some(x => x.state !== 'completed')) $('#sendMore').hidden = false; }
       else $('#sendMore').hidden = false;
     }
@@ -376,7 +411,7 @@ function renderInvites() {
     const on = presenceOnline.has(d.id); const rq = [...S.requests.values()].find(r => r.to === d.id);
     const st = rq ? ({ pending: 'Sending request…', delivered: 'Waiting for them to accept…', accepted: 'Accepted — they are joining', declined: 'Declined', offline: 'Offline', error: 'Failed' })[rq.status] || '' : '';
     return h('li', { class: 'item' }, h('span', { class: 'dot ' + (on ? 'on' : '') }),
-      h('div', { class: 'info' }, h('div', { class: 'nm', text: d.name }), h('div', { class: 'meta', text: st || (on ? 'Online' : 'Offline') })),
+      h('div', { class: 'info' }, h('div', { class: 'nm', text: devName(d) }), h('div', { class: 'meta', text: st || (on ? 'Online' : 'Offline') })),
       h('button', { class: 'btn sm primary', type: 'button', disabled: !on || (rq && rq.status === 'pending'), onclick: () => sendRequestTo(d.id) }, rq && rq.status !== 'offline' ? 'Send again' : 'Send request'));
   }));
 }
@@ -417,11 +452,11 @@ function closeRecvRoom(leave = true) {
 function onRecvEvent(type, d) {
   const room = R.room; if (!room) return;
   if (type === 'signal') { if (d.status === 'closed' && !room.closed) setRecvStatus('Connection paused — reconnecting automatically…', 'warn'); else if (d.status === 'restarting') setRecvStatus('Server restarting — reconnecting…', 'warn'); }
-  else if (type === 'joined') { receiverStore.set(R.code, { peerId: room.peerId, token: room.token }); setRecvStatus(d.senderOnline === false ? 'Joined. The sender is offline — waiting for them to return.' : 'Joined. Connecting to the sender…', 'warn'); }
+  else if (type === 'joined') { receiverStore.set(R.code, { peerId: room.peerId, token: room.token }); clearTimeout(R.waitTimer); R.connected = false; R.waitTimer = setTimeout(() => { if (!R.connected && R.room === room) lint.say('receiving', { auto: true, index: 2, once: 'wait:' + R.code }); }, 3500); setRecvStatus(d.senderOnline === false ? 'Joined. The sender is offline — waiting for them to return.' : 'Joined. Connecting to the sender…', 'warn'); }
   else if (type === 'sender') { if (!d.online) setRecvStatus('The sender went offline — waiting for them to return.', 'warn'); }
   else if (type === 'peer') {
-    if (d.state === 'connected') { if (!['receiving', 'completed'].includes(room.rx.state)) setRecvStatus('Connected to sender. Waiting for the file offer…', 'ok'); }
-    else if (['disconnected', 'failed'].includes(d.state) && !room.rx.done) setRecvStatus('Connection interrupted — reconnecting…', 'warn');
+    if (d.state === 'connected') { if (!R.connected) { R.connected = true; clearTimeout(R.waitTimer); lint.react('happy'); } if (!['receiving', 'completed'].includes(room.rx.state)) setRecvStatus('Connected to sender. Waiting for the file offer…', 'ok'); }
+    else if (['disconnected', 'failed'].includes(d.state) && !room.rx.done) { setRecvStatus('Connection interrupted — reconnecting…', 'warn'); lintTrouble(d.state === 'failed' ? 'lost' : 'trouble'); }
   }
   else if (type === 'error') {
     $('#recvError').hidden = false; $('#recvError').textContent = d.message || 'Connection error'; setRecvStatus('Could not connect', 'bad');
@@ -437,6 +472,7 @@ function onRx(d) {
     $('#offerSummary').textContent = `${d.files.length} file${d.files.length === 1 ? '' : 's'} · ${fmtBytes(d.total)}. Check that you expect these before accepting.`;
     $('#offer').hidden = false; $('#recvProgress').hidden = true; $('#recvSaveAll').hidden = true; $('#recvRetry').hidden = true; $('#recvDone').hidden = true; $('#recvCancel').hidden = false;
     setRecvStatus('The sender is ready — review and accept.', 'ok');
+    lint.say('receiving', { auto: true, urgent: true, index: 0, once: 'offer:' + (rx.tid || R.code) });
   } else if (d.ev === 'state') {
     const st = d.state;
     if (st === 'receiving') {
@@ -449,16 +485,18 @@ function onRx(d) {
       else if (st === 'cancelled' && rx.tid) recordHistory(rx.tid, 'received', { status: 'cancelled', error: d.error || '', files: R.files.slice(0, 50).map(f => ({ name: f.name, size: f.size })), count: R.files.length, total: rx.total, peer: 'Sender' });
       $('#offer').hidden = true; $('#recvDone').hidden = false;
       if (st === 'completed') {
+        lint.deliver(); lint.say('success', { auto: true, urgent: true, once: 'rdone:' + (rx.tid || R.code) });
         setRecvStatus('All files received and verified.', 'ok'); $('#recvCancel').hidden = true; $('#recvLabel').textContent = 'Transfer complete'; setBar(1, true);
         receiverStore.clear(R.code); $('#recvSaveAll').hidden = !R.blobs.size;
       } else {
         $('#recvError').hidden = false; $('#recvError').textContent = d.error || (st === 'cancelled' ? 'The transfer was cancelled.' : 'The transfer failed.');
-        setRecvStatus(st === 'failed' ? 'Transfer failed' : 'Transfer cancelled', 'bad'); $('#recvRetry').hidden = false; $('#recvCancel').hidden = true;
+        setRecvStatus(st === 'failed' ? 'Transfer failed' : 'Transfer cancelled', 'bad'); if (st === 'failed') lintTrouble('lost'); $('#recvRetry').hidden = false; $('#recvCancel').hidden = true;
       }
     }
   } else if (d.ev === 'progress') {
     const sp = R.rate.push(d.bytes); const pct = d.total ? Math.min(100, d.bytes / d.total * 100) : 100;
     setBar(pct / 100); $('#recvPct').textContent = Math.round(pct) + '%'; $('#recvLabel').textContent = 'Receiving';
+    if (pct >= 50 && pct < 100) lint.say('sending', { auto: true, once: 'rmid:' + (R.room.rx.tid || R.code) });
     $('#recvDetail').textContent = `${fmtBytes(d.bytes)} of ${fmtBytes(d.total)}` + (sp > 1000 ? ` · ${fmtDuration((d.total - d.bytes) / sp)} left` : '');
     $('#recvSpeed').textContent = sp ? fmtBytes(sp) + '/s' : '';
     if (!R.histId && R.room.rx.accepted) { R.histId = R.room.rx.tid; recordHistory(R.histId, 'received', { status: 'active', files: R.files.slice(0, 50).map(f => ({ name: f.name, size: f.size })), count: R.files.length, total: d.total, peer: 'Sender' }); }
@@ -519,19 +557,19 @@ $('#recvRetry').onclick = () => {
   if (R.room && !R.room.closed) { R.room.sig.kick(); setTimeout(() => R.room?.resync(), 600); $('#recvCancel').hidden = false; $('#recvRetry').hidden = true; }
   else if (R.code) connectRoom(R.code);
 };
-function resetReceive() { closeRecvRoom(true); R.files = []; R.blobs.clear(); $('#recvSession').hidden = true; $('#recvConnect').hidden = false; $('#joinInput').value = ''; if (location.hash) history_.replaceState({}, '', '/receive'); }
+function resetReceive() { closeRecvRoom(true); R.files = []; R.blobs.clear(); $('#recvSession').hidden = true; $('#recvConnect').hidden = false; $('#joinInput').value = ''; if (location.hash) history_.replaceState(history_.state || {}, '', '/receive'); }
 
 // ═════════════════════════════ SAVED DEVICES ═════════════════════════════
-let identity = null, presence = null, presenceOnline = new Set(), presenceTimer = null;
+let idNote = '', identity = null, presence = null, presenceOnline = new Set(), presenceTimer = null;
 const myName = () => settings.get().deviceName || '';
 function deviceLink() { return `${location.origin}/devices#add=${identity.id}${myName() ? '&name=' + encodeURIComponent(myName()) : ''}`; }
 async function initIdentity() {
-  try { identity = await loadIdentity(); } catch (e) { $('#myId').textContent = 'unavailable'; $('#idNote').textContent = 'This browser doesn’t support the secure storage needed for Saved Devices (' + e.message + ').'; return; }
+  try { identity = await loadIdentity(); } catch (e) { $('#myId').textContent = 'unavailable'; idNote = 'This browser doesn’t support the secure storage needed for Saved Devices' + (e?.message ? ' (' + e.message + ').' : '.'); return; }
   $('#myId').textContent = identity.id;
-  $('#idNote').textContent = identity.persistent ? 'Your ID is tied to a private key stored in this browser. Clearing site data creates a new ID.' : 'Storage is blocked in this browser mode, so your ID will change when you reload.';
+  idNote = identity.persistent ? 'Clearing this site’s data deletes the key and gives you a new ID. People who saved your old ID will need to add you again.' : 'Storage is blocked in this browser mode, so your ID will change when you reload.';
   const s = settings.get();
   presence = new Presence(identity, {
-    onState: st => { const p = $('#presencePill'); p.textContent = { online: s.discoverable && settings.get().discoverable ? 'Online' : 'Online (hidden)', connecting: 'Connecting…', offline: 'Offline' }[st]; p.className = 'pill ' + (st === 'online' ? 'ok' : st === 'connecting' ? 'warn' : ''); if (st !== 'online' && presenceOnline.size) { presenceOnline = new Set(); paintDevices(); renderInvites(); } },
+    onState: st => { const p = $('#presencePill'); p.textContent = { online: settings.get().discoverable ? 'Online' : 'Online (hidden)', connecting: 'Connecting…', offline: 'Offline' }[st] || 'Offline'; p.className = 'pill ' + (st === 'online' ? 'ok' : st === 'connecting' ? 'warn' : ''); if (st !== 'online' && presenceOnline.size) { presenceOnline = new Set(); paintDevices(); renderInvites(); } },
     onReady: () => queryPresence(),
     onStatus: set => { const same = set.size === presenceOnline.size && [...set].every(x => presenceOnline.has(x)); presenceOnline = set; if (!same) { paintDevices(); renderInvites(); } },
     onRequest: onDeviceRequest, onRequestClosed: id => { const i = reqQueue.findIndex(r => r.reqId === id); if (i >= 0) reqQueue.splice(i, 1); if (pendingReq && pendingReq.reqId === id) closeDialog(); },
@@ -545,12 +583,17 @@ function onEnterDevices() {
   const s = settings.get(); $('#myName').value = s.deviceName; $('#optDiscoverable').checked = s.discoverable; $('#optOnlySaved').checked = s.onlyFromSaved;
   if (identity) $('#myId').textContent = identity.id;
   const m = /^#add=([^&]+)(?:&name=(.*))?$/.exec(location.hash);
-  if (m) { const id = parseDeviceId(m[1]); if (id) { $('#addId').value = id; let n = ''; try { n = decodeURIComponent(m[2] || ''); } catch { /* ignore */ } $('#addName').value = cleanLabel(n); toast('Device details filled in — check them and press Save'); } history_.replaceState({}, '', '/devices'); }
+  if (m) { const id = parseDeviceId(m[1]); if (id) { $('#addId').value = id; let n = ''; try { n = decodeURIComponent(m[2] || ''); } catch { /* ignore */ } $('#addName').value = cleanLabel(n); toast('Device details filled in — check them and press Save'); } history_.replaceState(history_.state || {}, '', '/devices'); }
   paintDevices(); queryPresence();
 }
 $('#myName').addEventListener('change', () => { const n = cleanLabel($('#myName').value); $('#myName').value = n; settings.patch({ deviceName: n }); presence?.update({ name: n }); });
 $('#optDiscoverable').onchange = e => { settings.patch({ discoverable: e.target.checked }); presence?.update({ visible: e.target.checked }); };
 $('#optOnlySaved').onchange = e => settings.patch({ onlyFromSaved: e.target.checked });
+$('#idInfo').onclick = () => dialog({ title: 'About your Lintair ID', body: [
+  'Your Lintair ID is made from a public key. The matching private key is created in this browser and kept in its storage. The browser doesn’t let Lintair export it, so it is never sent to the server or to other devices.',
+  'Lintair only uses it to prove that this ID really belongs to you when you show as online to saved devices.',
+  idNote], actions: [{ label: 'Got it', value: null, primary: true }] });
+$('#addTip').onclick = () => dialog({ title: 'Tip', body: 'Ask them to show their QR code and scan it with your camera app. It opens this page with their ID already filled in.', actions: [{ label: 'Got it', value: null, primary: true }] });
 $('#copyMyId').onclick = () => identity && copyText(identity.id);
 $('#myQr').onclick = () => identity ? showQr('Your Lintair QR', deviceLink(), `Scanning opens Lintair with ${identity.id} ready to add.`) : toast('Device ID unavailable', 'bad');
 $('#refreshDevices').onclick = () => { presence?.probe(); queryPresence(); toast('Checking devices…'); };
@@ -569,38 +612,38 @@ function paintDevices() {
   ul.replaceChildren(...list.map(d => {
     const on = presenceOnline.has(d.id);
     return h('li', { class: 'item' }, h('span', { class: 'dot ' + (on ? 'on' : ''), title: on ? 'Online' : 'Offline' }),
-      h('div', { class: 'info' }, h('div', { class: 'nm' }, d.name, h('span', { class: 'tag ' + (on ? 'ok' : ''), text: on ? 'Online' : 'Offline' })), h('div', { class: 'meta mono', text: d.id })),
+      h('div', { class: 'info' }, h('div', { class: 'nm' }, devName(d), h('span', { class: 'tag ' + (on ? 'ok' : ''), text: on ? 'Online' : 'Offline' })), h('div', { class: 'meta mono', text: d.id })),
       h('div', { class: 'acts' },
         h('button', { class: 'btn sm primary', type: 'button', disabled: !on, title: on ? '' : 'Offline devices can’t receive requests', onclick: () => { S.target = d.id; go('/send'); } }, icon('up'), 'Send'),
-        h('button', { class: 'btn sm ghost', type: 'button', 'aria-label': `Rename ${d.name}`, onclick: () => renameDevice(d) }, icon('edit')),
-        h('button', { class: 'btn sm ghost', type: 'button', 'aria-label': `Remove ${d.name}`, onclick: () => removeDevice(d) }, icon('trash'))));
+        h('button', { class: 'btn sm ghost', type: 'button', 'aria-label': `Rename ${devName(d)}`, onclick: () => renameDevice(d) }, icon('edit')),
+        h('button', { class: 'btn sm ghost', type: 'button', 'aria-label': `Remove ${devName(d)}`, onclick: () => removeDevice(d) }, icon('trash'))));
   }));
 }
 async function renameDevice(d) {
-  const input = h('input', { type: 'text', maxlength: 40, value: d.name, 'aria-label': 'Device name' });
+  const input = h('input', { type: 'text', maxlength: 40, value: d.name || '', 'aria-label': 'Device name' });
   const v = await dialog({ title: 'Rename device', body: [input], actions: [{ label: 'Cancel', value: null, ghost: true }, { label: 'Save', value: () => cleanLabel(input.value), primary: true }] });
   if (v) { devices.rename(d.id, v); paintDevices(); renderInvites(); }
 }
 async function removeDevice(d) {
-  if (await dialog({ title: `Remove ${d.name}?`, body: 'It will only be removed from this browser.', actions: [{ label: 'Cancel', value: false, ghost: true }, { label: 'Remove', value: true, danger: true }] })) { devices.remove(d.id); paintDevices(); renderInvites(); }
+  if (await dialog({ title: `Remove ${devName(d)}?`, body: 'It will only be removed from this browser.', actions: [{ label: 'Cancel', value: false, ghost: true }, { label: 'Remove', value: true, danger: true }] })) { devices.remove(d.id); paintDevices(); renderInvites(); }
 }
 // incoming transfer requests from other devices
 let pendingReq = null; const reqQueue = [];
 function onDeviceRequest(m) {
   const saved = devices.find(m.from);
   if (settings.get().onlyFromSaved && !saved) return; // ignored silently
-  reqQueue.push(m); nextRequest();
+  lint.react('alert'); reqQueue.push(m); nextRequest();
 }
 async function nextRequest() {
   if (pendingReq || !reqQueue.length) return;
   const m = pendingReq = reqQueue.shift();
   if (m.expiresAt < Date.now()) { pendingReq = null; return nextRequest(); }
   const saved = devices.find(m.from);
-  const who = saved ? saved.name : (cleanLabel(m.fromName) || 'Unknown device');
+  const who = saved ? devName(saved) : (cleanLabel(m.fromName) || 'Unknown device');
   const body = [h('p', {}, h('b', { text: who }), ' wants to send you files.'), h('p', { class: 'muted small mono', text: m.from }),
     saved ? null : h('p', { class: 'muted small', text: 'This device isn’t in your saved list and the name is chosen by the sender. Only accept if you expect it.' })];
   const timer = setTimeout(() => { if (pendingReq === m) closeDialog(); }, Math.max(1000, m.expiresAt - Date.now()));
-  const v = await dialog({ title: 'Incoming transfer request', body, actions: [{ label: 'Decline', value: false, ghost: true }, { label: 'Accept', value: true, primary: true }] });
+  const v = await dialog({ title: 'Incoming transfer request', cls: 'incoming', body, actions: [{ label: 'Decline', value: false, ghost: true }, { label: 'Accept', value: true, primary: true }] });
   clearTimeout(timer); pendingReq = null;
   if (v === true) { presence.respond(m.reqId, true); go('/receive'); $('#joinInput').value = m.room; connectRoom(m.room); }
   else if (v === false) presence.respond(m.reqId, false);
@@ -618,11 +661,13 @@ function renderHistory() {
     const kind = { completed: 'ok', failed: 'bad', cancelled: 'warn', active: '' }[e.status] || '';
     const label = { completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled', active: 'In progress' }[e.status] || e.status;
     const retry = e.dir === 'sent' && ['failed', 'cancelled'].includes(e.status);
-    const names = (e.files || []).slice(0, 3).map(f => f.name).join(', ') + ((e.count || 0) > 3 ? '…' : '');
+    const n = Math.max(1, e.count || 1);
+    const names = (e.files || []).slice(0, 3).map(f => f && f.name).filter(Boolean).join(', ');
+    const meta = [e.dir === 'sent' ? 'Sent' : 'Received', `${n} file${n > 1 ? 's' : ''}`, Number.isFinite(e.total) ? fmtBytes(e.total) : '', e.ts ? fmtDate(e.ts) : ''].filter(Boolean).join(' · ');
     return h('li', { class: 'item' + (e.status === 'completed' ? ' done' : '') }, h('span', { class: 'ic-box' }, icon(e.dir === 'sent' ? 'up' : 'down')),
       h('div', { class: 'info' }, h('div', { class: 'nm' }, histTitle(e), h('span', { class: 'tag ' + kind, text: label })),
-        h('div', { class: 'meta', text: `${e.dir === 'sent' ? 'Sent' : 'Received'} · ${e.count || 1} file${e.count > 1 ? 's' : ''} · ${fmtBytes(e.total)} · ${fmtDate(e.ts)}` }),
-        e.count > 1 ? h('div', { class: 'meta', text: names }) : null, e.error && e.status !== 'completed' ? h('div', { class: 'meta', text: e.error }) : null),
+        h('div', { class: 'meta', text: meta }),
+        n > 1 && names ? h('div', { class: 'meta', text: names + (n > 3 ? '…' : '') }) : null, e.error && e.status !== 'completed' ? h('div', { class: 'meta', text: e.error }) : null),
       h('div', { class: 'acts' },
         retry ? h('button', { class: 'btn sm', type: 'button', onclick: () => retryHistory(e) }, icon('refresh'), 'Retry') : null,
         e.status === 'active' ? null : h('button', { class: 'btn sm ghost', type: 'button', 'aria-label': 'Remove entry', onclick: () => { history.remove(e.id); renderHistory(); } }, icon('trash'))));
