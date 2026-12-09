@@ -175,7 +175,10 @@ details p{padding-bottom:12px}
 .back:hover{color:var(--tx);background:var(--s2)}.back .ic{width:18px;height:18px;transition:transform .15s}.back:hover .ic{transform:translateX(-2px)}
 .back+.page-head{margin-top:2px}
 .card-title .row{flex:none}
-html.theme-anim,html.theme-anim *,html.theme-anim *::before,html.theme-anim *::after{transition:background-color .28s ease,color .28s ease,border-color .28s ease,box-shadow .28s ease!important}
+/* Theme switch: a short colour-only cross-fade, applied for ~0.4 s around the toggle (class set by app.js, never on page load).
+   Keeps the transform/opacity/width transitions the UI already uses so nothing snaps while it runs; no layout properties are animated. */
+html.theme-anim,html.theme-anim *,html.theme-anim *::before,html.theme-anim *::after{transition:background-color .3s ease,color .3s ease,border-color .3s ease,box-shadow .3s ease,fill .3s ease,stroke .3s ease,opacity .25s ease,transform .22s ease,width .25s ease!important}
+html.theme-anim .theme-btn .ic{transition:transform .35s cubic-bezier(.2,.8,.2,1),opacity .25s ease,color .3s ease!important}
 
 /* ───────── layout fixes: Send card, notices, empty values ───────── */
 #sendPick{display:flex;flex-direction:column;gap:14px}
@@ -224,3 +227,46 @@ p:empty,.small:empty{display:none}
 
 /* ───────── small screens ───────── */
 @media (max-width:520px){.top-actions{gap:6px}}
+
+/* ───────── iOS video guidance (hint under the file chooser, soft warning in the Send card) ───────── */
+.ios-hint{display:flex;align-items:flex-start;justify-content:center;gap:6px;margin:6px 0 0;max-width:34ch;color:var(--mu);font-size:12.5px;line-height:1.4;text-align:left}
+.ios-hint .ic{margin-top:1px;color:var(--pu-t)}
+.ios-hint>span{min-width:0}
+.notice.warn{border-color:#f2b84b66;background:#f2b84b1a}
+.notice.warn .ic{color:var(--warn)}
+.item .meta:has(.tag){display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
+.item .meta .tag{margin:0;white-space:nowrap}
+
+
+/* ───────── Receive: connect card spacing (alert gets its own row, never touches the input) ───────── */
+#recvConnect{display:flex;flex-direction:column;gap:12px}
+#recvConnect>*{margin:0}
+#recvConnect .copyrow{flex-wrap:nowrap}
+#recvConnect .copyrow .btn{flex:none}
+#recvConnect .notice{align-self:stretch}
+
+/* ───────── keep-page-open warning (sender + receiver, only while a transfer is active) ───────── */
+.keepopen{display:flex;align-items:flex-start;gap:10px;margin:0 0 12px;padding:10px 12px;border:1px solid #f2b84b66;background:#f2b84b1a;border-radius:var(--rs);color:var(--tx2);font-size:13px;line-height:1.4;min-width:0;animation:rise .25s ease both}
+.keepopen .ic{width:18px;height:18px;margin-top:1px;color:var(--warn)}
+.keepopen>span{min-width:0;overflow-wrap:anywhere}
+#recvKeepOpen{margin-top:4px}
+
+/* ───────── Lint rides along the progress bar ───────── */
+/* The bird lives in its own 24px lane above the bar, so it can never cover the % / speed text, buttons or the bar itself. */
+.bar-track{position:relative}
+.bar-track.has-rider{padding-top:24px}
+html[data-lint=off] .bar-track.has-rider{padding-top:0}
+html[data-lint=off] .rider{display:none}
+.rider{--p:0;position:absolute;top:0;left:calc((100% - 24px) * var(--p));width:24px;height:24px;pointer-events:none;transition:left .25s ease;will-change:left,transform}
+.rider-bob{display:block;width:100%;height:100%;transform:rotate(6deg);animation:rider-fly 1.7s ease-in-out infinite}
+.rider .lint-svg{display:block;width:100%;height:100%;overflow:visible;filter:drop-shadow(0 1px 1.5px #1a182040)}
+:root[data-theme=dark] .rider .lint-svg{filter:drop-shadow(0 0 3px #b4e90055)}
+@keyframes rider-fly{0%,100%{transform:translateY(1px) rotate(4deg)}50%{transform:translateY(-1px) rotate(-5deg)}}
+/* paused / reconnecting: Lint hovers calmly */
+.rider.idle .rider-bob{animation-duration:3.2s}
+.rider.idle .lint-wing{animation:none}
+/* done (or cancelled / failed): flutters up and away */
+.rider.fin{animation:rider-out .7s ease-in forwards}
+@keyframes rider-out{0%{opacity:1;transform:none}100%{opacity:0;transform:translateY(-12px) scale(.5)}}
+.rider.gone{display:none}
+@media (prefers-reduced-motion:reduce){.rider{transition:none}.rider-bob{animation:none}.rider .lint-wing{animation:none!important}.rider.fin{animation:none;opacity:0}}
