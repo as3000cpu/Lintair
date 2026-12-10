@@ -177,6 +177,64 @@ async function t(name, fn) { try { await fn(); passed++; console.log('  ok  ' + 
     assert(!V.isIOS({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7)', platform: 'Linux armv81', maxTouchPoints: 5 }));
   });
 
+  // ───────── transfer-speed work: negotiated message size, throttled progress, adaptive flow control, buffer reuse ─────────
+  await t('transfer: 256 KiB messages are byte-identical, use ~16x fewer messages, and the receiver needs no change', async () => {
+    const f = mk(T.BLOCK * 3 + 777, 'msg.bin'); const counts = {};
+    for (const size of [16 * 1024, 256 * 1024]) {
+      const { sender, recv, out } = setup([f]); const [a, b] = pair(); a.chunkSize = size; connect(sender, recv, [a, b]);
+      await wait(() => recv.state === 'offered'); await recv.accept(); await wait(() => sender.state === 'completed' && recv.state === 'completed');
+      assert.strictEqual(await sha(out[0].blob), await sha(f)); counts[size] = a.count;
+      if (size > 16 * 1024) assert.strictEqual(recv.stats().msg, size);
+    }
+    assert(counts[256 * 1024] * 8 < counts[16 * 1024], `message counts ${JSON.stringify(counts)}`);
+  });
+  await t('transfer: receiver progress is throttled per chunk but exact at block/file boundaries', async () => {
+    const f = mk(T.BLOCK * 8, 'p.bin'); const { sender, recv } = setup([f]); const ev = [];
+    recv.emit = (e, d) => { if (e === 'progress') ev.push(d.bytes); };
+    const [a, b] = pair(); connect(sender, recv, [a, b]);
+    await wait(() => recv.state === 'offered'); await recv.accept(); await wait(() => sender.state === 'completed');
+    assert(ev.length < 60, 'progress events: ' + ev.length + ' (512 chunks)'); assert.strictEqual(ev[ev.length - 1], f.size);
+    assert(ev.every((v, i) => i === 0 || v >= ev[i - 1]), 'progress never goes backwards');
+  });
+  await t('transfer: receiver copies into ONE reusable block buffer (never > 1 MiB) and releases it when done', async () => {
+    const f = mk(T.BLOCK * 4 + 5); const { sender, recv } = setup([f]); const bufs = new Set(); let max = 0;
+    const [a, b] = pair(); connect(sender, recv, [a, b]);
+    await wait(() => recv.state === 'offered');
+    await recv.accept(async () => ({ write: async u8 => { bufs.add(u8.buffer); max = Math.max(max, u8.byteLength); }, finish: async () => null, abort: async () => {} }));
+    await wait(() => recv.state === 'completed'); assert.strictEqual(bufs.size, 1); assert(max <= T.BLOCK); assert.strictEqual(recv.block, null);
+  });
+  await t('flow: receiver advertises a memory budget; sender never exceeds it; an old receiver (no caps) keeps the legacy 4 MiB window', async () => {
+    const f = mk(T.BLOCK * 2); let x = setup([f]); x.recv = new T.Receiver(x.recv.emit, { windowBudget: 6 * T.BLOCK }); x.recv.emit = (e, d) => {};
+    connect(x.sender, x.recv, pair()); await wait(() => x.recv.state === 'offered'); await x.recv.accept(); await wait(() => x.sender.state === 'completed');
+    assert.strictEqual(x.sender.flow.max, 6 * T.BLOCK);
+    x = setup([f]); x.recv.sendAccept = function () { this.sendJson({ k: 'accept', tid: this.tid, resume: {} }); }; // what a pre-update receiver sends
+    connect(x.sender, x.recv, pair()); await wait(() => x.recv.state === 'offered'); await x.recv.accept(); await wait(() => x.sender.state === 'completed');
+    assert.strictEqual(x.sender.flow.max, T.WINDOW); assert.strictEqual(x.sender.flow.window, T.WINDOW);
+    assert(T.receiverWindowBudget({ navigator: { userAgent: 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X)' } }) === 8 * T.BLOCK);
+    assert(T.receiverWindowBudget({ navigator: { userAgent: 'Mozilla/5.0 (Macintosh)', platform: 'MacIntel', maxTouchPoints: 5 } }) === 8 * T.BLOCK);
+    assert(T.receiverWindowBudget({ navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 7)' } }) === 8 * T.BLOCK);
+    assert(T.receiverWindowBudget({ navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome', deviceMemory: 2 } }) === 8 * T.BLOCK);
+    assert(T.receiverWindowBudget({ navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome', deviceMemory: 8 } }) === 16 * T.BLOCK);
+  });
+  await t('flow: window grows only while it helps (hill-climb), reverts when goodput does not improve, is capped by the budget', async () => {
+    let now = 0; const fc = new T.FlowControl({ now: () => now, interval: 2000 }); fc.setMax(16 * T.BLOCK);
+    let acked = 0; const step = (mbps, blockedFrac) => { now += 2000; acked += mbps * 2 * 1048576; fc.blocked(2000 * blockedFrac); fc.sample(acked); };
+    fc.sample(0); step(10, 0.8); assert.strictEqual(fc.window, 6 * T.BLOCK, 'blocked => trial growth');
+    step(20, 0.8); assert.strictEqual(fc.window, 6 * T.BLOCK, 'goodput doubled => keep (no new trial in the same interval)');
+    step(20, 0.8); assert(fc.window > 6 * T.BLOCK, 'still blocked => grow again');
+    const w = fc.window; step(20, 0.8); assert(fc.window < w, 'no goodput gain => reverted'); const reverted = fc.window;
+    for (let i = 0; i < 5; i++) step(20, 0.9); assert.strictEqual(fc.window, reverted, 'held for 15 s after a failed trial');
+    for (let i = 0; i < 40; i++) { step(20 + i * 3, 0.9); } assert(fc.window <= 16 * T.BLOCK && fc.peakWindow <= 16 * T.BLOCK, 'capped at advertised budget');
+    assert(fc.high >= 1048576 && fc.high <= 4 * 1048576 && fc.low === Math.floor(fc.high / 4), 'watermarks stay in 1-4 MiB');
+    const legacy = new T.FlowControl({ now: () => now }); legacy.setMax(undefined); legacy.sample(0); now += 2500; legacy.blocked(2400); legacy.sample(50 * 1048576); assert.strictEqual(legacy.window, T.WINDOW, 'no budget => never grows');
+  });
+  await t('transfer: corruption is still detected with 256 KiB messages and the reusable buffer', async () => {
+    const f = mk(T.BLOCK * 2 + 100); const { sender, recv, out } = setup([f]); const [a, b] = pair(); a.chunkSize = 256 * 1024; let n = 0;
+    a.tamper = d => { if (++n === 3) { const u = new Uint8Array(d.slice(0)); u[9] ^= 0x55; return u.buffer; } return d; };
+    connect(sender, recv, [a, b]); await wait(() => recv.state === 'offered'); await recv.accept();
+    await wait(() => sender.state === 'failed' && recv.state === 'failed'); assert(/Corrupted|Integrity/i.test(recv.error + sender.error)); assert.strictEqual(Object.keys(out).length, 0);
+  });
+
   console.log(`\n${passed} unit tests passed`);
   setTimeout(() => process.exit(process.exitCode || 0), 50);
 })();
