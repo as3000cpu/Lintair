@@ -19,7 +19,52 @@ import { safeName, safePath, safeMime, sha256, hex, concat } from './util.js';
 
 export const CHUNK = 16 * 1024;
 export const BLOCK = 1024 * 1024;
-export const WINDOW = 4 * BLOCK;       // max un-acked bytes in flight
+export const WINDOW = 4 * BLOCK;       // legacy / initial max un-acked bytes in flight
+export const MAX_WINDOW = 32 * BLOCK;  // hard ceiling even if a peer advertises more
+const MIB = 1024 * 1024;
+
+/** How much un-acked data this device is willing to hold: smaller on phones / low-memory devices. */
+export function receiverWindowBudget(env = globalThis) {
+  const nav = (env && env.navigator) || {}; const ua = String(nav.userAgent || '');
+  const mobile = /Android|iPhone|iPad|iPod/i.test(ua) || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1); // iPadOS reports a Mac UA
+  const mem = Number(nav.deviceMemory) || 0;                                                                      // Chrome only
+  return (mobile || (mem && mem <= 4) ? 8 : 16) * BLOCK;
+}
+
+/**
+ * Sender-side adaptive flow control. Starts at the legacy 4 MiB window and only grows when the sender is repeatedly
+ * blocked waiting for acks (window-limited) AND a trial increase actually raises goodput; otherwise the increase is
+ * reverted. Never exceeds `max` (the receiver's advertised budget; absent => no growth, i.e. legacy behaviour).
+ * Also sizes the DataChannel send-buffer watermarks from measured goodput (~100 ms of data, 1–4 MiB).
+ */
+export class FlowControl {
+  constructor({ now = () => performance.now(), interval = 2000 } = {}) {
+    this.now = now; this.interval = interval;
+    this.window = WINDOW; this.max = WINDOW; this.high = MIB; this.low = MIB / 4;
+    this.goodput = 0; this.blockedMs = 0; this.t0 = null; this.b0 = 0; this.trial = null; this.holdUntil = 0; this.peakWindow = WINDOW;
+  }
+  setMax(adv) { this.max = Number.isFinite(adv) && adv >= WINDOW ? Math.min(Math.floor(adv / BLOCK) * BLOCK, MAX_WINDOW) : WINDOW; if (this.window > this.max) this.window = this.max; }
+  blocked(ms) { if (ms > 0) this.blockedMs += ms; }
+  /** Call on every ack with the total acknowledged bytes so far. */
+  sample(totalAcked) {
+    const now = this.now();
+    if (this.t0 === null) { this.t0 = now; this.b0 = totalAcked; this.blockedMs = 0; return; }
+    const dt = now - this.t0; if (dt < this.interval) return;
+    const g = Math.max(0, totalAcked - this.b0) / (dt / 1000), frac = this.blockedMs / dt;
+    this.goodput = this.goodput ? this.goodput * 0.5 + g * 0.5 : g;
+    if (this.trial) {
+      if (g < this.trial.prevGoodput * 1.05) { this.window = this.trial.prevWindow; this.holdUntil = now + 15000; } // growth did not help: undo it
+      this.trial = null;
+    } else if (now >= this.holdUntil && frac > 0.3 && this.window < this.max) {
+      this.trial = { prevWindow: this.window, prevGoodput: g };
+      this.window = Math.min(this.max, Math.ceil(this.window * 1.5 / BLOCK) * BLOCK);
+    }
+    this.peakWindow = Math.max(this.peakWindow, this.window);
+    this.high = Math.min(4 * MIB, Math.max(MIB, Math.round(this.goodput * 0.1 / (64 * 1024)) * 64 * 1024)); this.low = Math.floor(this.high / 4);
+    this.t0 = now; this.b0 = totalAcked; this.blockedMs = 0;
+  }
+}
+export const PROGRESS_MS = 100;        // min interval between receiver per-chunk progress events
 export const STALL_MS = 45000;         // no ack for this long while connected => fail with a clear error
 const MAX_FILES = 2000;
 const MAX_FILE_SIZE = 2 ** 50;
@@ -41,7 +86,7 @@ export class Sender {
     this.items = items; this.tid = tid; this.emit = emit;
     this.link = null; this.state = 'idle'; this.runId = 0; this.cancelled = false;
     this.acked = items.map(() => 0); this.fileOk = items.map(() => false);
-    this.waiters = new Set(); this.error = null;
+    this.waiters = new Set(); this.error = null; this.flow = new FlowControl(); this.pauses = 0; this.startedAt = 0; this.endedAt = 0;
     this.total = items.reduce((a, i) => a + i.file.size, 0);
   }
   meta() {
@@ -68,7 +113,11 @@ export class Sender {
   detach(link) {
     if (link && this.link !== link) return;
     this.link = null; this.runId++; this.wake();
-    if (!this.done && this.state !== 'idle') this.setState('paused');
+    if (!this.done && this.state !== 'idle') { this.pauses++; this.setState('paused'); }
+  }
+  /** Plain-object snapshot for the hidden benchmark readout. */
+  stats() {
+    return { role: 'sender', state: this.state, total: this.total, acked: this.acked.reduce((a, b) => a + b, 0), msg: this.link && this.link.chunkSize || CHUNK, window: this.flow.window, windowMax: this.flow.max, windowPeak: this.flow.peakWindow, high: this.flow.high, goodput: Math.round(this.flow.goodput), pauses: this.pauses, startedAt: this.startedAt, endedAt: this.endedAt };
   }
   cancel(reason = 'Cancelled by sender') {
     if (this.done) return;
@@ -89,18 +138,18 @@ export class Sender {
     let m; try { m = JSON.parse(data); } catch { return; }
     if (!m || m.tid !== undefined && m.tid !== this.tid) return;
     switch (m.k) {
-      case 'accept': if (!this.done) this.run(m.resume && typeof m.resume === 'object' ? m.resume : {}); break;
+      case 'accept': if (!this.done) this.run(m.resume && typeof m.resume === 'object' ? m.resume : {}, m.caps); break;
       case 'decline': if (this.done) break; this.setState('declined', 'The receiver declined the transfer.'); this.wake(); break;
       case 'cancel': if (this.done) break; this.setState('cancelled', String(m.reason || 'Cancelled by receiver').slice(0, 200)); this.runId++; this.wake(); break;
       case 'ack': {
         const i = m.id;
         if (Number.isInteger(i) && this.acked[i] !== undefined && Number.isFinite(m.bytes) && m.bytes <= this.items[i].file.size) {
-          this.acked[i] = Math.max(this.acked[i], m.bytes); this.progress(); this.wake();
+          this.acked[i] = Math.max(this.acked[i], m.bytes); this.flow.sample(this.acked.reduce((a, b) => a + b, 0)); this.progress(); this.wake();
         } break;
       }
       case 'file-ok': if (this.fileOk[m.id] !== undefined) { this.fileOk[m.id] = true; this.acked[m.id] = this.items[m.id].file.size; this.progress(); this.wake(); } break;
       case 'file-bad': this.fail(new Error(`Integrity check failed for "${this.items[m.id]?.file.name ?? 'file'}"${m.reason ? ' (' + String(m.reason).slice(0, 80) + ')' : ''}.`)); break;
-      case 'complete': this.setState('completed'); this.wake(); break;
+      case 'complete': this.endedAt = Date.now(); this.setState('completed'); this.wake(); break;
     }
   }
   fail(e) {
@@ -109,8 +158,10 @@ export class Sender {
     this.sendJson({ k: 'cancel', reason: e.message });
     this.setState('failed', e.message);
   }
-  async run(resume) {
+  async run(resume, caps) {
     const run = ++this.runId, link = this.link;
+    if (!this.startedAt) this.startedAt = Date.now();
+    this.flow.setMax(caps && Number(caps.win)); // receiver's advertised budget; absent (old receiver) => legacy fixed window
     const alive = () => this.runId === run && this.link === link && !this.done;
     const stop = () => { throw new Error('__aborted__'); };
     try {
@@ -131,15 +182,23 @@ export class Sender {
         this.acked[i] = start; this.fileOk[i] = false; this.progress();
         this.sendJson({ k: 'file', id: i, offset: start });
         let sent = start;
-        for (let off = start; off < size; off += BLOCK) {
-          while (sent - this.acked[i] >= WINDOW) { await this.wait(); if (!alive()) stop(); }
+        // Read + hash one block ahead of the one being sent, so disk reads and hashing overlap with network sending.
+        const readBlock = async off => {
           const end = Math.min(off + BLOCK, size);
           const buf = await file.slice(off, end).arrayBuffer();
           if (buf.byteLength !== end - off) throw new Error(`"${file.name}" changed or became unreadable while sending.`);
-          const h = await sha256(buf);
-          for (let p = 0; p < buf.byteLength; p += CHUNK) {
+          return { buf, h: await sha256(buf), end };
+        };
+        let next = start < size ? readBlock(start) : null;
+        for (let off = start; off < size; off += BLOCK) {
+          while (sent - this.acked[i] >= this.flow.window) { const t = this.flow.now(); await this.wait(); this.flow.blocked(this.flow.now() - t); if (!alive()) stop(); }
+          if (link.setWatermarks) link.setWatermarks(this.flow.high, this.flow.low);
+          const cur = next; next = off + BLOCK < size ? readBlock(off + BLOCK) : null; if (next) next.catch(() => {}); // lookahead is exactly one block (bounded memory)
+          const { buf, h, end } = await cur;
+          const step = Math.max(CHUNK, link.chunkSize || CHUNK);
+          for (let p = 0; p < buf.byteLength; p += step) {
             await link.drain(); if (!alive()) stop();
-            link.send(new Uint8Array(buf, p, Math.min(CHUNK, buf.byteLength - p)));
+            link.send(new Uint8Array(buf, p, Math.min(step, buf.byteLength - p)));
           }
           this.sendJson({ k: 'block', id: i, index: off / BLOCK, hash: hex(h) });
           hashes.push(h); sent = end;
@@ -160,22 +219,33 @@ export class Sender {
 
 // ───────────────────────────────── receiver ─────────────────────────────────
 export class Receiver {
-  constructor(emit = () => {}) {
+  constructor(emit = () => {}, { windowBudget } = {}) {
     this.emit = emit; this.link = null; this.state = 'idle'; this.q = Promise.resolve();
+    this.windowBudget = windowBudget || receiverWindowBudget(); this.block = null; this.msgs = 0; this.msgBytes = 0; this.maxMsg = 0; this.pauses = 0; this.startedAt = 0; this.endedAt = 0;
     this.tid = null; this.files = []; this.total = 0; this.accepted = false; this.cur = null;
-    this.chunks = []; this.chunkLen = 0; this.error = null; this.sinkFactory = null; this.epoch = 0;
+    this.chunkLen = 0; this.error = null; this.sinkFactory = null; this.epoch = 0; this.lastProgress = 0;
   }
   get done() { return ['completed', 'failed', 'cancelled'].includes(this.state); }
   setState(state, error = null) { this.state = state; this.error = error; this.emit('state', { state, error }); }
-  attach(link) { this.link = link; this.epoch++; this.chunks = []; this.chunkLen = 0; this.cur = null; }
+  attach(link) { this.link = link; this.epoch++; this.chunkLen = 0; this.cur = null; }
   detach(link) {
     if (link && this.link !== link) return;
     this.link = null; this.epoch++;
-    if (this.accepted && !this.done) this.setState('paused');
+    if (this.accepted && !this.done) { this.pauses++; this.setState('paused'); }
+  }
+  /** Plain-object snapshot for the hidden benchmark readout. */
+  stats() {
+    return { role: 'receiver', state: this.state, total: this.total, received: this.receivedBytes(), msg: this.maxMsg, avgMsg: this.msgs ? Math.round(this.msgBytes / this.msgs) : 0, windowBudget: this.windowBudget, pauses: this.pauses, startedAt: this.startedAt, endedAt: this.endedAt };
   }
   sendJson(o) { try { this.link && this.link.send(JSON.stringify(o)); } catch { /* closing */ } }
   receivedBytes() { return this.files.reduce((a, f) => a + (f.done ? f.meta.size : f.verified), 0) + (this.cur != null && !this.files[this.cur]?.done ? this.chunkLen : 0); }
-  progress() { this.emit('progress', { bytes: this.receivedBytes(), total: this.total, files: this.files.map(f => f.done ? f.meta.size : f.verified) }); }
+  /** Per-chunk progress is rate-limited (the UI does not need 1000+ updates/s); block, file and state boundaries pass force=true. */
+  progress(force = false) {
+    const now = Date.now();
+    if (!force && now - this.lastProgress < PROGRESS_MS) return;
+    this.lastProgress = now;
+    this.emit('progress', { bytes: this.receivedBytes(), total: this.total, files: this.files.map(f => f.done ? f.meta.size : f.verified) });
+  }
   onMessage(link, data) {
     if (link !== this.link) return;
     const epoch = this.epoch;
@@ -183,6 +253,7 @@ export class Receiver {
   }
   async accept(sinkFactory) {
     if (!this.tid || this.done) return;
+    if (!this.startedAt) this.startedAt = Date.now();
     this.sinkFactory = sinkFactory || (async () => new MemorySink());
     for (const f of this.files) if (!f.sink && !f.done) f.sink = await this.sinkFactory(f.meta, this.files);
     this.accepted = true; this.setState('receiving');
@@ -191,14 +262,14 @@ export class Receiver {
   sendAccept() {
     const resume = {};
     for (const f of this.files) resume[f.meta.id] = f.done ? { done: true } : { bytes: f.verified, hashes: f.hashes.map(hex) };
-    this.sendJson({ k: 'accept', tid: this.tid, resume });
+    this.sendJson({ k: 'accept', tid: this.tid, resume, caps: { win: this.windowBudget } });
   }
   decline() { this.sendJson({ k: 'decline', tid: this.tid }); this.setState('cancelled', 'You declined the transfer.'); this.cleanup(); }
   cancel(reason = 'Cancelled by receiver') {
     if (this.done) return;
     this.sendJson({ k: 'cancel', tid: this.tid, reason }); this.setState('cancelled', reason); this.epoch++; this.cleanup();
   }
-  cleanup() { for (const f of this.files) if (f.sink && !f.done) f.sink.abort?.().catch?.(() => {}); }
+  cleanup() { this.block = null; for (const f of this.files) if (f.sink && !f.done) f.sink.abort?.().catch?.(() => {}); }
   fail(e, notify = true) {
     if (this.done) return;
     if (notify) this.sendJson({ k: 'file-bad', tid: this.tid, id: this.cur ?? 0, reason: e.message });
@@ -216,11 +287,13 @@ export class Receiver {
     return { tid: m.tid, files, total };
   }
   async process(data) {
-    if (typeof data !== 'string') { // binary payload for the current file
+    if (typeof data !== 'string') { // binary payload for the current file: copied once, straight into the reusable block buffer
       if (this.cur == null || !this.accepted) throw new Error('Unexpected data received');
-      this.chunks.push(data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-      this.chunkLen += data.byteLength;
-      if (this.chunkLen > BLOCK) throw new Error('Block larger than allowed');
+      const u8 = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      if (this.chunkLen + u8.byteLength > BLOCK) throw new Error('Block larger than allowed');
+      if (!this.block) this.block = new Uint8Array(BLOCK);
+      this.block.set(u8, this.chunkLen); this.chunkLen += u8.byteLength;
+      this.msgs++; this.msgBytes += u8.byteLength; if (u8.byteLength > this.maxMsg) this.maxMsg = u8.byteLength;
       this.progress(); return;
     }
     let m; try { m = JSON.parse(data); } catch { return; }
@@ -242,17 +315,17 @@ export class Receiver {
     switch (m.k) {
       case 'file':
         if (!f || m.offset !== f.verified) throw new Error('Out-of-sync file offset');
-        this.cur = m.id; this.chunks = []; this.chunkLen = 0; break;
+        this.cur = m.id; this.chunkLen = 0; break;
       case 'block': {
         if (!f || this.cur !== m.id || !isHex64(m.hash)) throw new Error('Malformed block');
-        const buf = concat(this.chunks); this.chunks = []; this.chunkLen = 0;
+        const buf = this.block ? this.block.subarray(0, this.chunkLen) : new Uint8Array(0); this.chunkLen = 0; // view of the reusable buffer; sinks must not retain it past write()
         if (m.index * BLOCK !== f.verified) throw new Error('Missing or duplicated data block');
         if (buf.byteLength !== Math.min(BLOCK, f.meta.size - f.verified) || buf.byteLength === 0) throw new Error('Block has the wrong size');
         const h = await sha256(buf);
         if (hex(h) !== m.hash) throw new Error(`Corrupted data detected in "${f.meta.name}"`);
         await f.sink.write(buf);
         f.hashes.push(h); f.verified += buf.byteLength;
-        this.sendJson({ k: 'ack', tid: this.tid, id: m.id, bytes: f.verified }); this.progress(); break;
+        this.sendJson({ k: 'ack', tid: this.tid, id: m.id, bytes: f.verified }); this.progress(true); break;
       }
       case 'file-end': {
         if (!f || m.size !== f.meta.size || f.verified !== f.meta.size) throw new Error(`Size mismatch for "${f?.meta.name}": expected ${f?.meta.size} bytes, received ${f?.verified}`);
@@ -261,13 +334,13 @@ export class Receiver {
         f.blob = await f.sink.finish(f.meta.type);
         if (f.blob && f.blob.size !== f.meta.size) throw new Error(`Saved size mismatch for "${f.meta.name}"`);
         f.done = true; this.cur = null;
-        this.sendJson({ k: 'file-ok', tid: this.tid, id: f.meta.id }); this.progress();
+        this.sendJson({ k: 'file-ok', tid: this.tid, id: f.meta.id }); this.progress(true);
         this.emit('file', { id: f.meta.id, meta: f.meta, blob: f.blob });
         break;
       }
       case 'done':
         if (!this.files.every(x => x.done)) throw new Error('Transfer ended before all files arrived');
-        this.sendJson({ k: 'complete', tid: this.tid }); this.setState('completed'); break;
+        this.sendJson({ k: 'complete', tid: this.tid }); this.endedAt = Date.now(); this.block = null; this.setState('completed'); break;
     }
   }
 }

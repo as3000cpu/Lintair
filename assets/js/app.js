@@ -563,22 +563,34 @@ const syncRecvWarn = () => { $('#recvKeepOpen').hidden = !R.active; };
 function saveBlob(blob, name) {
   const url = URL.createObjectURL(blob); const a = h('a', { href: url, download: safeName(name) }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 120000);
 }
+// Incremental: rows are created once and updated in place; unchanged values cause no DOM writes
+// (was: every row rebuilt on each file completion and every row rewritten on each progress event, i.e. O(files) DOM work per event).
 function paintRecvFiles(bytes) {
   const rx = R.room?.rx; if (!rx) return;
-  const sig = R.files.map((f, i) => (rx.files[i]?.done ? 1 : 0) + (R.blobs.has(i) ? 'b' : '')).join(',') + '|' + R.files.length;
-  const ul = $('#recvFiles');
-  if (ul.dataset.sig === sig && ul.children.length === R.files.length) {
-    ul.querySelectorAll('.item').forEach((row, i) => { const f = R.files[i]; if (rx.files[i]?.done) return; const got = (bytes ? bytes[i] : rx.files[i]?.verified) || 0; row.querySelector('.mini i').style.width = (f.size ? Math.min(100, got / f.size * 100) : 100) + '%'; row.querySelector('.meta').textContent = `${fmtBytes(got)} / ${fmtBytes(f.size)}`; });
-    return;
+  const ul = $('#recvFiles'), n = R.files.length;
+  if (!ul._rows || ul._rows.length !== n || ul.childNodes.length !== n) { ul._rows = new Array(n).fill(null); ul.replaceChildren(...Array.from({ length: n }, () => document.createComment(''))); }
+  const rows = ul._rows, pct = (f, got) => (f.size ? Math.min(100, got / f.size * 100) : 100) + '%';
+  const saveBtn = (entry, f) => h('button', { class: 'btn sm', type: 'button', onclick: () => saveBlob(entry.blob, f.name) }, icon('down'), 'Save');
+  for (let i = 0; i < n; i++) {
+    const f = R.files[i], done = !!rx.files[i]?.done, entry = R.blobs.get(i);
+    const got = done ? f.size : ((bytes ? bytes[i] : rx.files[i]?.verified) || 0);
+    let row = rows[i];
+    if (!row || row.f !== f || (row.done && !done)) {
+      const node = h('li', { class: 'item' + (done ? ' done' : '') }, h('span', { class: 'ic-box' }, icon(done ? 'check' : 'file')),
+        h('div', { class: 'info' }, h('div', { class: 'nm', text: f.path || f.name }), h('div', { class: 'meta', text: done ? `${fmtBytes(f.size)} · verified${entry ? '' : ' · saved to disk'}` : `${fmtBytes(got)} / ${fmtBytes(f.size)}` }), h('div', { class: 'mini' }, h('i'))),
+        done && entry ? saveBtn(entry, f) : null);
+      const bar = node.querySelector('.mini i'); bar.style.width = pct(f, got);
+      ul.childNodes[i].replaceWith(node);
+      rows[i] = { f, done, entry: !!entry, got, node, meta: node.querySelector('.meta'), bar, btn: !!(done && entry) };
+    } else if (done && (!row.done || (entry && !row.btn))) { // finished (or its Blob arrived): update this row in place
+      if (!row.done) { row.node.classList.add('done'); row.node.querySelector('.ic-box').replaceChildren(icon('check')); row.bar.style.width = '100%'; }
+      row.meta.textContent = `${fmtBytes(f.size)} · verified${entry ? '' : ' · saved to disk'}`;
+      if (entry && !row.btn) { row.node.append(saveBtn(entry, f)); row.btn = true; }
+      row.done = true; row.entry = !!entry; row.got = got;
+    } else if (!done && row.got !== got) {
+      row.got = got; row.bar.style.width = pct(f, got); row.meta.textContent = `${fmtBytes(got)} / ${fmtBytes(f.size)}`;
+    }
   }
-  ul.dataset.sig = sig;
-  $('#recvFiles').replaceChildren(...R.files.map((f, i) => {
-    const done = rx.files[i]?.done; const got = done ? f.size : (bytes ? bytes[i] : rx.files[i]?.verified) || 0; const entry = R.blobs.get(i);
-    const row = h('li', { class: 'item' + (done ? ' done' : '') }, h('span', { class: 'ic-box' }, icon(done ? 'check' : 'file')),
-      h('div', { class: 'info' }, h('div', { class: 'nm', text: f.path || f.name }), h('div', { class: 'meta', text: done ? `${fmtBytes(f.size)} · verified${entry ? '' : ' · saved to disk'}` : `${fmtBytes(got)} / ${fmtBytes(f.size)}` }), h('div', { class: 'mini' }, h('i'))),
-      done && entry ? h('button', { class: 'btn sm', type: 'button', onclick: () => saveBlob(entry.blob, f.name) }, icon('down'), 'Save') : null);
-    row.querySelector('.mini i').style.width = (f.size ? Math.min(100, got / f.size * 100) : 100) + '%'; return row;
-  }));
 }
 const fsSupported = () => typeof window.showSaveFilePicker === 'function';
 async function pickSinkFactory() {
@@ -746,3 +758,11 @@ window.addEventListener('offline', () => toast('You are offline — Lintair will
 history.sweepInterrupted();
 render();
 initIdentity();
+
+// Hidden benchmark readout (only with ?bench=1 / remembered flag); loaded lazily so normal use is unaffected.
+if (/[?&]bench=/.test(location.search) || (() => { try { return localStorage.getItem('lintair.bench') === '1'; } catch { return false; } })()) {
+  import('./bench.js').then(m => { if (m.benchEnabled()) m.start(() => [
+    ...(S.room ? [...S.room.peers.values()].map(p => ({ stats: p.sender.stats(), pc: p.pc })) : []),
+    ...(R.room && R.room.rx ? [{ stats: R.room.rx.stats(), pc: R.room.pc }] : []),
+  ].filter(t => t.stats.state !== 'idle')); }).catch(() => {});
+}

@@ -7,21 +7,55 @@ import { Sender, Receiver } from './transfer.js';
 import { randomId } from './util.js';
 
 const HIGH = 1024 * 1024, LOW = 256 * 1024;
+const SAFE_MSG = 16 * 1024;          // universally interoperable DataChannel message size
+const DEFAULT_MSG = 64 * 1024;       // default message size (when the peer allows it); conservative until device tests show larger is faster AND stable
+const MAX_MSG = 256 * 1024;          // hard ceiling, reachable only via the ?bench=1&msg= benchmark override
+const POLL_MS = 30;                  // fallback poll while waiting for bufferedamountlow (some Safari versions can miss the event)
 
 export class DcLink {
-  constructor(dc) { this.dc = dc; dc.binaryType = 'arraybuffer'; dc.bufferedAmountLowThreshold = LOW; }
+  constructor(dc, pc = null) { this.dc = dc; this.pc = pc; this.small = false; this.high = HIGH; this.low = LOW; dc.binaryType = 'arraybuffer'; dc.bufferedAmountLowThreshold = LOW; }
+  /** Adaptive send-buffer watermarks (set by the sender's flow control). */
+  setWatermarks(high, low) { if (high > 0 && low > 0 && low < high) { this.high = high; this.low = low; this.dc.bufferedAmountLowThreshold = low; } }
   get open() { return this.dc.readyState === 'open'; }
-  send(d) { this.dc.send(d); }
+  /** Per-message payload size: min(negotiated SCTP max-message-size, 64 KiB); 16 KiB when unknown or after a size error. Bench override may go up to 256 KiB. */
+  get chunkSize() {
+    if (this.small) return SAFE_MSG;
+    const m = Number(this.pc && this.pc.sctp && this.pc.sctp.maxMessageSize);
+    const limit = m >= SAFE_MSG * 2 ? Math.floor(m) : SAFE_MSG;                 // what the peer negotiated
+    const o = Number(globalThis.__lintairMsgSize);                              // benchmark-only override (?bench=1&msg=262144)
+    return Math.max(SAFE_MSG, Math.min(limit, o >= SAFE_MSG ? Math.min(o, MAX_MSG) : DEFAULT_MSG));
+  }
+  send(d) {
+    try { this.dc.send(d); }
+    catch (e) { // a peer that mis-advertised its limit: drop to 16 KiB messages for the rest of this channel
+      if (typeof d !== 'string' && d.byteLength > SAFE_MSG && this.open && !this.small && (e.name === 'TypeError' || e.name === 'OperationError')) {
+        this.small = true;
+        for (let o = 0; o < d.byteLength; o += SAFE_MSG) this.dc.send(new Uint8Array(d.buffer, d.byteOffset + o, Math.min(SAFE_MSG, d.byteLength - o)));
+      } else throw e;
+    }
+  }
   drain() { // backpressure: wait until the channel's send buffer has emptied below LOW
     const dc = this.dc;
-    if (dc.bufferedAmount < HIGH) return Promise.resolve();
+    if (dc.bufferedAmount < this.high) return Promise.resolve();
     return new Promise(res => {
       let poll;
       const done = () => { clearInterval(poll); dc.removeEventListener('bufferedamountlow', done); dc.removeEventListener('close', done); res(); };
       dc.addEventListener('bufferedamountlow', done); dc.addEventListener('close', done);
-      poll = setInterval(() => { if (dc.readyState !== 'open' || dc.bufferedAmount < LOW) done(); }, 250); // Safari safety net
+      poll = setInterval(() => { if (dc.readyState !== 'open' || dc.bufferedAmount < this.low) done(); }, POLL_MS);
     });
   }
+}
+
+/** Selected ICE path for diagnostics: direct vs TURN-relayed, protocol and RTT (from getStats; never throws). */
+export async function connInfo(pc) {
+  try {
+    const st = await pc.getStats(); const by = new Map(); st.forEach(r => by.set(r.id, r));
+    let pair = null; st.forEach(r => { if (r.type === 'transport' && r.selectedCandidatePairId) pair = by.get(r.selectedCandidatePairId) || pair; });
+    if (!pair) st.forEach(r => { if (r.type === 'candidate-pair' && r.state === 'succeeded' && (r.nominated || r.selected)) pair = r; });
+    if (!pair) return { path: 'unknown' };
+    const l = by.get(pair.localCandidateId) || {}, r = by.get(pair.remoteCandidateId) || {};
+    return { path: l.candidateType === 'relay' || r.candidateType === 'relay' ? 'relay' : 'direct', local: l.candidateType || '?', remote: r.candidateType || '?', protocol: l.protocol || r.protocol || '?', relayProtocol: l.relayProtocol || undefined, rttMs: typeof pair.currentRoundTripTime === 'number' ? Math.round(pair.currentRoundTripTime * 1000) : undefined };
+  } catch { return { path: 'unknown' }; }
 }
 
 const closePc = pc => { if (!pc) return; pc.onicecandidate = pc.onconnectionstatechange = pc.ondatachannel = null; try { pc.close(); } catch { /* ignore */ } };
@@ -100,7 +134,7 @@ export class SenderRoom {
       else if (pc.connectionState === 'disconnected') rebuildLater(6000);
       else clearTimeout(p.timer);
     };
-    const dc = pc.createDataChannel('files', { ordered: true }); const link = new DcLink(dc);
+    const dc = pc.createDataChannel('files', { ordered: true }); const link = new DcLink(dc, pc);
     dc.onopen = () => { if (!alive()) return; p.link = link; p.sender.attach(link); };
     dc.onmessage = e => { if (alive()) p.sender.onMessage(link, e.data); };
     dc.onclose = () => { p.sender.detach(link); if (alive() && pc.connectionState !== 'closed') rebuildLater(1500); };
@@ -173,7 +207,7 @@ export class ReceiverRoom {
         };
         pc.ondatachannel = e => {
           if (!alive()) return;
-          const link = new DcLink(e.channel); this.link = link;
+          const link = new DcLink(e.channel, pc); this.link = link;
           const attach = () => { if (alive() && this.link === link) this.rx.attach(link); };
           e.channel.onmessage = ev => { if (alive() && this.link === link) this.rx.onMessage(link, ev.data); };
           e.channel.onclose = () => this.rx.detach(link);
