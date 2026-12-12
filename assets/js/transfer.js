@@ -16,6 +16,7 @@
 // Resume: if the data channel is replaced while both pages stay open, the receiver reports its verified
 // block-aligned offset (+ block hashes) and the sender continues from there. This is in-session only.
 import { safeName, safePath, safeMime, sha256, hex, concat } from './util.js';
+import { perf } from './perf.js';   // bench-only timings; no-op unless ?bench=1
 
 export const CHUNK = 16 * 1024;
 export const BLOCK = 1024 * 1024;
@@ -144,6 +145,7 @@ export class Sender {
       case 'ack': {
         const i = m.id;
         if (Number.isInteger(i) && this.acked[i] !== undefined && Number.isFinite(m.bytes) && m.bytes <= this.items[i].file.size) {
+          if (perf.on && this.sentAt) { const t = performance.now(); for (const [k, v] of this.sentAt) if (k.i === i && k.end <= m.bytes) { perf.add('s.ackRttMs', t - v); this.sentAt.delete(k); } }
           this.acked[i] = Math.max(this.acked[i], m.bytes); this.flow.sample(this.acked.reduce((a, b) => a + b, 0)); this.progress(); this.wake();
         } break;
       }
@@ -185,27 +187,41 @@ export class Sender {
         // Read + hash one block ahead of the one being sent, so disk reads and hashing overlap with network sending.
         const readBlock = async off => {
           const end = Math.min(off + BLOCK, size);
+          const t0 = perf.on ? performance.now() : 0;
           const buf = await file.slice(off, end).arrayBuffer();
+          const t1 = perf.on ? performance.now() : 0;
           if (buf.byteLength !== end - off) throw new Error(`"${file.name}" changed or became unreadable while sending.`);
-          return { buf, h: await sha256(buf), end };
+          const h = await sha256(buf);
+          return { buf, h, end, readMs: t1 - t0, hashMs: perf.on ? performance.now() - t1 : 0 };
         };
         let next = start < size ? readBlock(start) : null;
         for (let off = start; off < size; off += BLOCK) {
-          while (sent - this.acked[i] >= this.flow.window) { const t = this.flow.now(); await this.wait(); this.flow.blocked(this.flow.now() - t); if (!alive()) stop(); }
+          let ackMs = 0;
+          while (sent - this.acked[i] >= this.flow.window) { const t = this.flow.now(); await this.wait(); this.flow.blocked(this.flow.now() - t); if (perf.on) ackMs += performance.now() - t; if (!alive()) stop(); }
           if (link.setWatermarks) link.setWatermarks(this.flow.high, this.flow.low);
           const cur = next; next = off + BLOCK < size ? readBlock(off + BLOCK) : null; if (next) next.catch(() => {}); // lookahead is exactly one block (bounded memory)
-          const { buf, h, end } = await cur;
+          const tw = perf.on ? performance.now() : 0;
+          const { buf, h, end, readMs, hashMs } = await cur;
+          const ts = perf.on ? performance.now() : 0;
           const step = Math.max(CHUNK, link.chunkSize || CHUNK);
+          let drainMs = 0;
           for (let p = 0; p < buf.byteLength; p += step) {
-            await link.drain(); if (!alive()) stop();
+            if (perf.on) { const td = performance.now(); await link.drain(); drainMs += performance.now() - td; } else await link.drain();
+            if (!alive()) stop();
             link.send(new Uint8Array(buf, p, Math.min(step, buf.byteLength - p)));
           }
           this.sendJson({ k: 'block', id: i, index: off / BLOCK, hash: hex(h) });
+          if (perf.on) { (this.sentAt || (this.sentAt = new Map())).set({ i, end }, performance.now()); }
+          if (perf.on) perf.block('s', off / BLOCK, { readMs, hashMs, readStallMs: ts - tw, ackMs, drainMs, sendMs: performance.now() - ts });
           hashes.push(h); sent = end;
         }
+        const tr = perf.on ? performance.now() : 0;
         const root = await sha256(concat(hashes));
+        if (perf.on) perf.add('s.rootHashMs', performance.now() - tr);
         this.sendJson({ k: 'file-end', id: i, size, root: hex(root) });
+        const tf = perf.on ? performance.now() : 0;
         while (!this.fileOk[i]) { await this.wait(); if (!alive()) stop(); }
+        if (perf.on) perf.add('s.finalAckWaitMs', performance.now() - tf);
       }
       this.sendJson({ k: 'done' });
       while (this.state !== 'completed') { await this.wait(); if (!alive() && this.state !== 'completed') stop(); }
@@ -235,8 +251,10 @@ export class Receiver {
   }
   /** Plain-object snapshot for the hidden benchmark readout. */
   stats() {
-    return { role: 'receiver', state: this.state, total: this.total, received: this.receivedBytes(), msg: this.maxMsg, avgMsg: this.msgs ? Math.round(this.msgBytes / this.msgs) : 0, windowBudget: this.windowBudget, pauses: this.pauses, startedAt: this.startedAt, endedAt: this.endedAt };
+    return { role: 'receiver', state: this.state, total: this.total, received: this.receivedBytes(), msg: this.maxMsg, avgMsg: this.msgs ? Math.round(this.msgBytes / this.msgs) : 0, windowBudget: this.windowBudget, pauses: this.pauses, startedAt: this.startedAt, endedAt: this.endedAt, ...(perf.on ? this.sinkStats() : {}) };
   }
+  /** Bench-only: how much the in-memory sink holds (Blob parts and bytes). */
+  sinkStats() { let parts = 0, bytes = 0; for (const f of this.files) { if (f.sink && Array.isArray(f.sink.parts)) { parts += f.sink.parts.length; bytes += f.done ? f.meta.size : f.verified; } } return { sinkParts: parts, sinkBytes: bytes }; }
   sendJson(o) { try { this.link && this.link.send(JSON.stringify(o)); } catch { /* closing */ } }
   receivedBytes() { return this.files.reduce((a, f) => a + (f.done ? f.meta.size : f.verified), 0) + (this.cur != null && !this.files[this.cur]?.done ? this.chunkLen : 0); }
   /** Per-chunk progress is rate-limited (the UI does not need 1000+ updates/s); block, file and state boundaries pass force=true. */
@@ -249,6 +267,15 @@ export class Receiver {
   onMessage(link, data) {
     if (link !== this.link) return;
     const epoch = this.epoch;
+    if (perf.on) {
+      perf.queue(+1); const tq = performance.now(); if (typeof data !== 'string') perf.arrived += data.byteLength;
+      this.q = this.q.then(async () => {
+        perf.queue(-1); const t = performance.now(); perf.add('r.queueWaitMs', t - tq);
+        if (epoch !== this.epoch) return;
+        try { await this.process(data); } finally { perf.add(typeof data === 'string' ? 'r.ctlMsgMs' : 'r.dataMsgMs', performance.now() - t); }
+      }).catch(e => this.fail(e));
+      return;
+    }
     this.q = this.q.then(() => epoch === this.epoch ? this.process(data) : undefined).catch(e => this.fail(e));
   }
   async accept(sinkFactory) {
@@ -321,17 +348,28 @@ export class Receiver {
         const buf = this.block ? this.block.subarray(0, this.chunkLen) : new Uint8Array(0); this.chunkLen = 0; // view of the reusable buffer; sinks must not retain it past write()
         if (m.index * BLOCK !== f.verified) throw new Error('Missing or duplicated data block');
         if (buf.byteLength !== Math.min(BLOCK, f.meta.size - f.verified) || buf.byteLength === 0) throw new Error('Block has the wrong size');
+        const t0 = perf.on ? performance.now() : 0;
         const h = await sha256(buf);
+        const t1 = perf.on ? performance.now() : 0;
         if (hex(h) !== m.hash) throw new Error(`Corrupted data detected in "${f.meta.name}"`);
+        const t2 = perf.on ? performance.now() : 0;
         await f.sink.write(buf);
+        if (perf.on) perf.block('r', m.index, { shaMs: t1 - t0, writeMs: performance.now() - t2 }, { queueDepth: perf.depth });
         f.hashes.push(h); f.verified += buf.byteLength;
-        this.sendJson({ k: 'ack', tid: this.tid, id: m.id, bytes: f.verified }); this.progress(true); break;
+        const ta = perf.on ? performance.now() : 0;
+        this.sendJson({ k: 'ack', tid: this.tid, id: m.id, bytes: f.verified });
+        if (perf.on) { const tn = performance.now(); perf.add('r.ackSendMs', tn - ta); perf.add('r.ackDelayMs', tn - t0); }
+        this.progress(true); break;
       }
       case 'file-end': {
         if (!f || m.size !== f.meta.size || f.verified !== f.meta.size) throw new Error(`Size mismatch for "${f?.meta.name}": expected ${f?.meta.size} bytes, received ${f?.verified}`);
+        const tr = perf.on ? performance.now() : 0;
         const root = hex(await sha256(concat(f.hashes)));
+        if (perf.on) perf.add('r.rootHashMs', performance.now() - tr);
         if (root !== m.root) throw new Error(`Checksum mismatch for "${f.meta.name}"`);
+        const tf = perf.on ? performance.now() : 0;
         f.blob = await f.sink.finish(f.meta.type);
+        if (perf.on) perf.add('r.finishMs', performance.now() - tf);
         if (f.blob && f.blob.size !== f.meta.size) throw new Error(`Saved size mismatch for "${f.meta.name}"`);
         f.done = true; this.cur = null;
         this.sendJson({ k: 'file-ok', tid: this.tid, id: f.meta.id }); this.progress(true);

@@ -5,6 +5,7 @@
 import { Signal } from './signal.js';
 import { Sender, Receiver } from './transfer.js';
 import { randomId } from './util.js';
+import { perf } from './perf.js';
 
 const HIGH = 1024 * 1024, LOW = 256 * 1024;
 const SAFE_MSG = 16 * 1024;          // universally interoperable DataChannel message size
@@ -13,7 +14,7 @@ const MAX_MSG = 256 * 1024;          // hard ceiling, reachable only via the ?be
 const POLL_MS = 30;                  // fallback poll while waiting for bufferedamountlow (some Safari versions can miss the event)
 
 export class DcLink {
-  constructor(dc, pc = null) { this.dc = dc; this.pc = pc; this.small = false; this.high = HIGH; this.low = LOW; dc.binaryType = 'arraybuffer'; dc.bufferedAmountLowThreshold = LOW; }
+  constructor(dc, pc = null) { this.dc = dc; this.pc = pc; this.small = false; this.high = HIGH; this.low = LOW; dc.binaryType = 'arraybuffer'; dc.bufferedAmountLowThreshold = LOW; if (perf.on) perf.probe = () => dc.bufferedAmount; }
   /** Adaptive send-buffer watermarks (set by the sender's flow control). */
   setWatermarks(high, low) { if (high > 0 && low > 0 && low < high) { this.high = high; this.low = low; this.dc.bufferedAmountLowThreshold = low; } }
   get open() { return this.dc.readyState === 'open'; }
@@ -26,6 +27,7 @@ export class DcLink {
     return Math.max(SAFE_MSG, Math.min(limit, o >= SAFE_MSG ? Math.min(o, MAX_MSG) : DEFAULT_MSG));
   }
   send(d) {
+    if (perf.on && typeof d !== 'string') { perf.sent += d.byteLength; perf.buffered(this.dc.bufferedAmount); } // bench-only: bytes handed to the channel + send-buffer depth
     try { this.dc.send(d); }
     catch (e) { // a peer that mis-advertised its limit: drop to 16 KiB messages for the rest of this channel
       if (typeof d !== 'string' && d.byteLength > SAFE_MSG && this.open && !this.small && (e.name === 'TypeError' || e.name === 'OperationError')) {
