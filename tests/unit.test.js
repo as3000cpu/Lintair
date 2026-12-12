@@ -235,6 +235,53 @@ async function t(name, fn) { try { await fn(); passed++; console.log('  ok  ' + 
     await wait(() => sender.state === 'failed' && recv.state === 'failed'); assert(/Corrupted|Integrity/i.test(recv.error + sender.error)); assert.strictEqual(Object.keys(out).length, 0);
   });
 
+  await t('bench instrumentation: off records nothing; on records per-block timings and queue depth; output stays byte-identical', async () => {
+    const { perf } = await imp('perf.js');
+    const f = mk(T.BLOCK * 3 + 9, 'perf.bin');
+    const run = async () => { const { sender, recv, out } = setup([f]); const [a, b] = pair(); connect(sender, recv, [a, b]);
+      await wait(() => recv.state === 'offered'); await recv.accept(); await wait(() => sender.state === 'completed' && recv.state === 'completed');
+      assert.strictEqual(await sha(out[0].blob), await sha(f)); };
+    perf.reset(); perf.on = false; await run();
+    const off = perf.snapshot(); assert.strictEqual(off.blocks.length, 0); assert.deepStrictEqual(off.sums, {}); assert.strictEqual(off.queue.depthMax, 0);
+    perf.reset(); perf.on = true; await run();
+    const snap = perf.snapshot(); perf.on = false;
+    const sb = snap.blocks.filter(b => b.role === 's'), rb = snap.blocks.filter(b => b.role === 'r');
+    assert.strictEqual(sb.length, 4); assert.strictEqual(rb.length, 4);
+    for (const k of ['readMs', 'hashMs', 'readStallMs', 'ackMs', 'drainMs', 'sendMs']) assert(typeof sb[0][k] === 'number' && sb[0][k] >= 0, 'sender ' + k);
+    for (const k of ['shaMs', 'writeMs']) assert(typeof rb[0][k] === 'number' && rb[0][k] >= 0, 'receiver ' + k);
+    assert.strictEqual(snap.counts['s.readMs'], 4); assert.strictEqual(snap.counts['r.writeMs'], 4); assert.strictEqual(snap.counts['r.shaMs'], 4);
+    assert.strictEqual(snap.counts['s.finalAckWaitMs'], 1); assert.strictEqual(snap.counts['s.rootHashMs'], 1);
+    assert.strictEqual(snap.counts['r.rootHashMs'], 1); assert.strictEqual(snap.counts['r.finishMs'], 1);
+    assert(snap.queue.depthMax >= 1, 'receiver queue depth observed: ' + snap.queue.depthMax);
+    assert.strictEqual(snap.queue.depthNow, 0, 'queue drains to zero at the end');
+    perf.sample(0, 0); perf.sample(1000, 3 * 1048576);
+    assert.strictEqual(perf.timeline.length, 2); assert.strictEqual(perf.timeline[1].mbps, 3);
+    // Safari-focused additions: receiver message/queue/ACK timings are recorded
+    for (const k of ['r.queueWaitMs', 'r.dataMsgMs', 'r.ctlMsgMs', 'r.ackSendMs', 'r.ackDelayMs']) assert(snap.counts[k] > 0, 'receiver ' + k);
+    assert.strictEqual(snap.counts['r.ackDelayMs'], 4); assert(snap.arrivedBytes === f.size, 'arrived bytes ' + snap.arrivedBytes);
+    assert(snap.counts['s.ackRttMs'] >= 1, 'sender ack round trip recorded');
+    perf.reset();
+  });
+
+  await t('bench diagnostics: buffered/sent/arrived/lag per second and named sender/receiver blocks; inert when off', async () => {
+    const { perf, diagnostics } = await imp('perf.js');
+    perf.reset(); perf.on = true; let buf = 0; perf.probe = () => buf;
+    perf.sample(0, 0);
+    perf.sent += 2 * 1048576; perf.arrived += 1048576; perf.buffered(300 * 1024); perf.buffered(900 * 1024); perf.lag(42); buf = 512 * 1024;
+    perf.add('s.readMs', 10); perf.add('r.shaMs', 5);
+    perf.sample(1000, 1048576);
+    const e = perf.timeline[1]; assert.strictEqual(e.sentMBps, 2); assert.strictEqual(e.arrivedMBps, 1); assert.strictEqual(e.mbps, 1);
+    assert.strictEqual(e.bufferedMaxKB, 900); assert.strictEqual(e.bufferedAvgKB, 600); assert.strictEqual(e.bufferedKB, 512); assert.strictEqual(e.lagMaxMs, 42);
+    perf.sample(2000, 1048576); assert.strictEqual(perf.timeline[2].lagMaxMs, 0, 'per-second maxima reset');
+    const snap = perf.snapshot();
+    const ds = diagnostics(snap, { role: 'sender', avgMBps: 1, secs: 2, acked: 1048576 }, { path: 'direct' }, { platform: 'x' });
+    assert.strictEqual(ds.role, 'sender'); assert(ds.sender && !ds.receiver); assert.strictEqual(ds.sender.fileReadMs.totalMs, 10);
+    assert.strictEqual(ds.sender.bufferedAmount.peakKB, 900); assert.strictEqual(ds.connection.path, 'direct'); assert.strictEqual(ds.timelinePerSecond.length, 3);
+    const dr = diagnostics(snap, { role: 'receiver', avgMBps: 1, secs: 2, received: 1048576 }, {}, {});
+    assert(dr.receiver && !dr.sender); assert.strictEqual(dr.receiver.sha256VerifyMs.totalMs, 5);
+    perf.reset(); perf.on = false; perf.sample(0, 0); perf.sample(1000, 5);   // sampler is only ever called by bench.js; off => nothing else touched
+    perf.reset();
+  });
   console.log(`\n${passed} unit tests passed`);
   setTimeout(() => process.exit(process.exitCode || 0), 50);
 })();
